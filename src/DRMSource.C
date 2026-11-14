@@ -63,6 +63,24 @@ DRMSource::DRMSource(EW *a_ew,
 }
 
 //-----------------------------------------------------------------------
+// [SW-15] NEW constructor: the grid point is given instead of searched for.
+//   EW::readDRMHDF5_data uses it for the DRM nodes it generates from grid
+//   indices when the node motions are interpolated in space. Going through the
+//   coordinates (compute_grid_point: floor(x/h+1)) could land one point off
+//   through rounding, and the interpolation weights belong to this exact point.
+//   The caller only constructs sources for points it owns, so m_myPoint = true.
+//-----------------------------------------------------------------------
+DRMSource::DRMSource(
+              float_sw4  x0, float_sw4  y0, float_sw4  z0, int comp,
+              int a_nSamples, float_sw4 dt,
+              int a_i, int a_j, int a_k, int a_g):
+  m_i0(a_i), m_j0(a_j), m_k0(a_k), m_grid(a_g),
+  mX0(x0), mY0(y0), mZ0(z0), mDt(dt), mT0(0.0), mPar(NULL),
+  mNpts(a_nSamples+1), mComp(comp), m_kOffset(0), m_nInt(0), m_myPoint(true)
+{
+}
+
+//-----------------------------------------------------------------------
 DRMSource::DRMSource()
 {
    mNpts = 0;
