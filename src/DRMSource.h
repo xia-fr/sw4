@@ -54,6 +54,14 @@ class DRMSource{
   DRMSource(EW * a_ew,
     float_sw4  x0, float_sw4  y0, float_sw4  z0, int comp,
     int a_nSamples, float_sw4 dt);
+  // [SW-15] NEW: constructor for a source at a known grid point (a_i,a_j,a_k) of
+  //   grid a_g, owned by the calling rank. Used for the nodes SW4 generates itself
+  //   when it interpolates the node motions in space (DRM ... h=), where the grid
+  //   index is known exactly and must not be re-derived from the coordinates.
+  DRMSource(
+    float_sw4  x0, float_sw4  y0, float_sw4  z0, int comp,
+    int a_nSamples, float_sw4 dt,
+    int a_i, int a_j, int a_k, int a_g);
   ~DRMSource();
 
   int m_i0, m_j0, m_k0;
