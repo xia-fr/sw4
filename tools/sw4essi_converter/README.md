@@ -10,7 +10,12 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
 ## Inputs
 
 1. **The ESSI file** (`-e`), written by SW4's `ssioutput` command. It holds the
-   velocity time series `vel_0/1/2 ijk layout` on a regular grid.
+   velocity time series `vel_0/1/2 ijk layout` on a regular grid. The `ssioutput`
+   volume can be any window of the domain (`xmin=`, `xmax=`, `ymin=`, `ymax=`,
+   `depth=`) that contains the whole DRM box; it does not have to start at
+   x = y = 0. With the default layers (see *Layers of nodes*) it must extend at
+   least one grid spacing beyond the box on all four sides and below its bottom.
+   The script stops with an error if a node lies outside it.
 2. **A DRM configuration CSV** (`-d`) that defines the DRM box, for example:
 
    ```
@@ -22,7 +27,7 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
    |---|---|
    | `drm_origin_x`, `drm_origin_y` | DRM box origin in the original SW4 coordinates (the box starts at the surface, z = 0) |
    | `x_length`, `y_length`, `depth` | Box size |
-   | `h` | DRM node spacing, and the grid spacing of the SW4 DRM run. Equal to the ESSI spacing is ideal; see *Spatial interpolation*. Each box length must be a whole multiple of `h`, otherwise the script stops with an error |
+   | `h` | Spacing of the DRM nodes written to the file. Use the ESSI spacing, also when the SW4 DRM run is to use a finer grid: give that grid spacing to SW4 with `DRM ... h=` and SW4 interpolates the node motions itself (see *Spatial interpolation*). Each box length must be a whole multiple of `h`, and every node must lie on the ESSI grid, otherwise the script stops with an error |
 
 ## Command-line options
 
@@ -35,19 +40,25 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
 -t or --tstep:     keep every n-th ESSI time step in the output, default=1 (all steps)
 -c or --chunktime: time samples per HDF5 chunk of node_motion_data, default=512
 -k or --essidumpinterval: legacy ESSI files only, the ssioutput dumpInterval of the source run, default=0 (every step)
+-li or --layersin: layers of nodes inside the DRM box, counted from each face, default=5 (minimum 4)
+-lo or --layersout: layers of nodes outside the DRM box, default=1
 ```
 
 ## What the script does
 
-1. **Generates the DRM nodes.** Four layers of nodes on the four sides and the
-   bottom of the box, at spacing `h`.
+1. **Generates the nodes.** Layers of nodes on the four sides and the bottom of
+   the box, at spacing `h`: the 4 layers of the DRM shell plus auxiliary layers
+   for SW4's interpolation (see *Layers of nodes*).
 2. **Checks the nodes** lie inside the ESSI volume, and plots them (rank 0, at
    most about 50,000 nodes, to `input_coordsXYZ/XZ/XY.png`).
 3. **Splits the work** over MPI ranks by ESSI chunk, and each rank reads only the
    ESSI chunks its nodes need.
-4. **Interpolates in space if needed** (see below), and **downsamples in time**
-   if `-t` is greater than 1.
-5. **Writes `DRMNodeMotion.h5`** in the save path, one rank at a time.
+4. **Checks every node is on the ESSI grid** (the script does not interpolate in
+   space, see below), copies each node's series, and **downsamples in time** if
+   `-t` is greater than 1.
+5. **Reports the peak node motion** and what the ESSI file's compression means
+   for it, with a `zfp-accuracy` to use (see *Peak motion and zfp-accuracy*).
+6. **Writes `DRMNodeMotion.h5`** in the save path, one rank at a time.
 
 ## Output file
 
@@ -56,28 +67,116 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
 | `node_motion_data` | velocity, 3N x nt (float32); rows 3i, 3i+1, 3i+2 are ux, uy, uz of node i |
 | `xyz` | node coordinates relative to the DRM origin, N x 3 |
 | `dt` | time step of the series (ESSI dt x tstep) |
-| `h` | DRM node spacing (`h` from the CSV); SW4 builds the DRM grid with it |
+| `h` | DRM node spacing (`h` from the CSV); SW4 builds the DRM grid with it unless `h=` is given on its `DRM` line |
 | `essi_h` | ESSI grid spacing, for reference only (SW4 does not read it) |
 | `t_start`, `t_end` | time range |
 | `grid_lon_lat`, `grid_az` | SW4 grid geolocation, copied from the ESSI file |
-| `drm_origin`, `drm_shape` | DRM box origin and size |
+| `drm_origin`, `drm_shape` | DRM box origin and size. SW4 builds its grid and its DRM shell from these alone |
+| `layers_in`, `layers_out` | layers of nodes in the file inside / outside the box (absent in older files, which hold 4 / 0) |
+| `peak_motion` | largest absolute node motion per component, for reference only |
+
+## Layers of nodes
+
+SW4's DRM shell is always 4 layers of grid points on the four sides and the
+bottom of the box, counted inwards from each face. These are the *main* layers.
+A file with `-li 4 -lo 0` holds exactly those nodes.
+
+When SW4 interpolates the node motions in space (`DRM ... h=`), more data makes
+the interpolation more accurate, so by default the file also holds *auxiliary*
+layers: a fifth layer inside the box and one layer outside it (`-li 5 -lo 1`).
+The outside layer goes around the four sides and below the bottom; there is none
+above the free surface. Node coordinates stay relative to the DRM origin, so
+outside nodes have negative or larger-than-box coordinates.
+
+The auxiliary layers are data only:
+
+- `drm_origin` and `drm_shape` still describe the box itself, and SW4 builds its
+  grid from them, so the grid is the same whatever the layer counts.
+- SW4 reads `layers_in` and `layers_out`, and works out from each node's
+  coordinates and the box size whether it is in the 4 main layers.
+- Without `h=` (or with `h=` equal to the file's `h`), SW4 uses the main-layer
+  nodes only and ignores the rest; it prints how many it ignored.
+- With `h=`, SW4 generates its own 4 layers of DRM nodes and interpolates each
+  one from the file's nodes, auxiliary ones included.
+
+SW4 interpolates with `layers_in + layers_out` points per direction (at most 8):
+
+| `-li` / `-lo` | Points per direction | File size | Value error at 8 points per wavelength |
+|---|---|---|---|
+| 4 / 0 | 4 (cubic) | 1x | about 1.4 % |
+| 5 / 1 (default) | 6 (quintic) | about 1.5x | about 0.14 % |
+| 6 / 2 | 8 | about 2x | about 0.02 % |
+
+The errors are worst cases for the shortest wave, with the SW4 grid at half the
+file spacing; "points per wavelength" is on the file (base run) grid. Only an
+SW4 with this feature can read files that have auxiliary layers. An older SW4
+would treat every node as a DRM node; for it, write the file with `-li 4 -lo 0`.
+
+## Peak motion and zfp-accuracy
+
+While it reads the node series, the script tracks the largest absolute value per
+component (over all ESSI time steps of the nodes it extracts) and prints it. It
+then reads the compression settings of the ESSI file and reports what they mean
+for motions of that size.
+
+`ssioutput ... zfp-accuracy=tol` is an absolute tolerance, in the units of the
+stored motion: every value is within `tol` of the original (ZFP rounds `tol`
+down to a power of two, and its actual error is usually several times smaller).
+Whether that is tight enough depends on the size of the motions at the DRM box,
+so the script prints the bound as a percentage of the peak, and:
+
+- **OK** when the bound is at or below 0.01 % of the peak;
+- **Acceptable** up to 0.1 %, with the `zfp-accuracy` that would give 0.01 %;
+- **TOO COARSE** above that, with the `zfp-accuracy` to rerun the base run with.
+
+The recommended value is the power of ten at or below 1e-4 times the peak. The
+report also gives the worst-case growth of the bound where SW4 interpolates just
+below the free surface (3.0x with the default layers), since the stencil is
+one-sided there. For uncompressed or losslessly compressed files it only prints
+the value to use if you do compress; for ZFP's rate and precision modes no bound
+can be derived from the file.
 
 ## Spatial interpolation
 
-DRM nodes that fall between ESSI grid points (for example a DRM `h` finer than
-the ESSI spacing, or a DRM origin off the ESSI grid) are interpolated trilinearly
-from the 8 surrounding grid points, and the script prints
-`Use trilinear interpolation (k of N nodes are off the ESSI grid)`. Otherwise it
-prints `No interpolation is needed` and copies each node's series. A node counts
-as on the grid when its grid index, relative to the ESSI origin, is within 1e-6
-of a whole number.
+The script does not interpolate in space. Every DRM node must lie on the ESSI
+grid: its grid index, relative to the ESSI origin, has to be within 1e-6 of a
+whole number. In practice the DRM origin must be on the ESSI grid and `h` in the
+CSV equal to the ESSI spacing (a whole multiple of it also works). The script
+prints `All N nodes are on the ESSI grid`, or stops with an error that says how
+many nodes are off the grid. (Earlier versions interpolated off-grid nodes
+trilinearly; that has moved into SW4.)
 
-Interpolation adds no information beyond the ESSI resolution, so a DRM `h` equal
-to the ESSI spacing, with the DRM origin on the ESSI grid, is still the most
-accurate choice. Halving `h` gives about 4 times as many nodes, and the output
-file, memory per rank and run time grow by the same factor. The SW4 DRM run uses
-this `h` as its grid spacing, so its CFL time step shrinks with it (see *Using
-the file in SW4*).
+**A DRM run on a finer grid than the ESSI file.** Give the grid spacing of the
+DRM run on the SW4 `DRM` line:
+
+```
+DRM file=/path/to/DRMNodeMotion.h5 h=6.25
+```
+
+SW4 then generates the DRM nodes of its own grid (always 4 layers) and
+interpolates the node motions onto them with a Lagrange polynomial through
+`layers_in + layers_out` points in each direction: 6 points with the default
+layers, 4 for a plain 4-layer file (see *Layers of nodes*). The node file stays
+at the size of the coarse node set. SW4 checks:
+
+- `h=` must be positive, and each box length a whole multiple of it (within 1e-6
+  cells). The box must also be a whole multiple of the file's node spacing.
+- Every DRM node must be covered by the nodes in the file: the 4 layers of the
+  run reach 3 `h=` into the box, so 3 `h=` may not exceed (`layers_in` - 1) file
+  spacings. For a 4-layer file that means `h=` no larger than the file's spacing.
+- A node within 1e-6 of a file grid plane takes that plane's values without
+  interpolation in that direction. SW4 prints
+  `Use 6-point (degree 5) interpolation per direction (k of N DRM nodes are off the grid of the file ...)`.
+- If `h=` equals the file's spacing (to 1e-9, relative) or is not given, nothing
+  is interpolated.
+
+Across the shell one polynomial runs through all the file's layers of that face
+(the outside one included). Along the faces the stencil is centred on the DRM
+node (3 file nodes on either side with the default layers) and shifted where the
+data ends: below the free surface, and at the outer edge of the outside layers.
+
+Interpolation adds no information beyond the ESSI resolution: the base run has
+to resolve the frequencies of interest at the DRM box faces.
 
 ## Downsampling in time (`-t n`)
 
@@ -90,8 +189,10 @@ and spline-interpolates each node's series onto its own time step, so nothing
 else needs changing. No anti-alias filter is
 applied: the ESSI motions must have no content above the new Nyquist frequency,
 1/(2 n dt_ESSI), which the script prints. A safe choice keeps it at least 2 to 3
-times the simulation's maximum resolved frequency. The series are downsampled
-right after reading, so memory per rank and the file size drop by about n.
+times the simulation's maximum resolved frequency. Only the kept samples are
+stored as each ESSI chunk is read, so memory per rank and the file size drop by
+about n. The read time does not change (every chunk is still read in full), and
+the reported peak motion is still taken over all ESSI time steps.
 
 ## Time convention
 
@@ -135,7 +236,11 @@ DRM file=/path/to/DRMNodeMotion.h5 window=512 overlap=16
 
 `window=` is the number of time intervals each DRM source keeps in memory
 (default 512, `0` = the whole series), and `overlap=` is the number of extra
-samples fitted on each side of a window (default 16). At startup SW4 prints the
+samples fitted on each side of a window (default 16). `h=` sets the grid spacing
+of the DRM run (default: the file's `h`); when it differs from the file's `h`,
+SW4 interpolates the node motions in space (see *Spatial interpolation*). In
+that case each rank holds one time window of the file nodes it interpolates
+from while a window loads; SW4 prints the size for the busiest rank. At startup SW4 prints the
 number of DRM nodes each rank owns and the estimated memory on the busiest rank.
 
 **Time step and run length.** SW4 computes the DRM run's time step from the CFL
