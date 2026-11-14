@@ -310,8 +310,6 @@ void EW::readDRMHDF5_grid(
 {
 #ifdef USE_HDF5
   int ret;
-  double stime, etime;
-  stime = MPI_Wtime();
 
   // Setup for parallel n readers
   int world_rank, world_size;
@@ -1378,8 +1376,7 @@ void EW::DRMSourcesToUField( vector<Sarray>& a_U, float_sw4 t, bool inner )
   }
 
   // We iterate over all the source objects in m_DRMSources
-  float_sw4 value;
-  for (int i = 0; i < m_DRMSources.size(); i++){
+  for (size_t i = 0; i < m_DRMSources.size(); i++){
     // If this source belongs to the processor
     if (m_DRMSources[i] -> myPoint()){
       // Save into corresponding location in displacement array
