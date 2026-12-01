@@ -50,9 +50,11 @@ ESSI3DHDF5* ESSI3DHDF5::nil = static_cast<ESSI3DHDF5*>(0);
 
 //-----------------------------------------------------------------------
 ESSI3DHDF5::ESSI3DHDF5(const std::string& filename, int (&global)[3],
-                       int (&window)[6], bool ihavearray, int precision)
+                       int (&window)[6], bool ihavearray, int precision,
+                       const std::string& group)
     : m_end_cycle(-1),
       m_filename(filename),
+      m_group(group),
       m_ihavearray(ihavearray),
       m_precision(precision) {
 #ifdef USE_HDF5
@@ -103,6 +105,74 @@ ESSI3DHDF5::ESSI3DHDF5(const std::string& filename, int (&global)[3],
 
 //-----------------------------------------------------------------------
 ESSI3DHDF5::~ESSI3DHDF5() {}
+
+//-----------------------------------------------------------------------
+// [ESSI-6] Dataset name of velocity component comp for this block.
+void ESSI3DHDF5::vel_name(int comp, char* var) {
+  if (m_group.empty())
+    sprintf(var, "vel_%d ijk layout", comp);
+  else
+    sprintf(var, "%s/vel_%d ijk layout", m_group.c_str(), comp);
+}
+
+//-----------------------------------------------------------------------
+// [ESSI-6] Deeper blocks do not open the file themselves: they write through
+//   the file (and async event set) opened by the block 0 helper.
+void ESSI3DHDF5::share_file(const ESSI3DHDF5& owner) {
+#ifdef USE_HDF5
+  m_file_id = owner.m_file_id;
+  m_es_id = owner.m_es_id;
+#endif
+}
+
+#ifdef USE_HDF5
+//-----------------------------------------------------------------------
+// [ESSI-7] Write a 1D dataset of n elements (n may be 0) at loc.
+static void essi_write_1d(hid_t loc, const char* name, hid_t type, hsize_t n,
+                          const void* data) {
+  hid_t dataspace_id = H5Screate_simple(1, &n, NULL);
+  hid_t dataset_id = H5Dcreate2(loc, name, type, dataspace_id, H5P_DEFAULT,
+                                H5P_DEFAULT, H5P_DEFAULT);
+  if (n > 0)
+    H5Dwrite(dataset_id, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, data);
+  H5Dclose(dataset_id);
+  H5Sclose(dataspace_id);
+}
+#endif
+
+//-----------------------------------------------------------------------
+// [ESSI-7] NEW (format version 2, root): "format version" = 2, "number of
+//   grids" = blocks written, "refinement zmax" = all interface depths of the
+//   run, shallowest first (zero-length when there is no refinement).
+void ESSI3DHDF5::write_multigrid_header(int nblocks,
+                                        const std::vector<double>& refzmax) {
+#ifdef USE_HDF5
+  int version = 2;
+  essi_write_1d(m_file_id, "format version", H5T_NATIVE_INT, 1, &version);
+  essi_write_1d(m_file_id, "number of grids", H5T_NATIVE_INT, 1, &nblocks);
+  essi_write_1d(m_file_id, "refinement zmax", H5T_NATIVE_DOUBLE,
+                refzmax.size(), refzmax.empty() ? NULL : &refzmax[0]);
+#endif
+}
+
+//-----------------------------------------------------------------------
+// [ESSI-7] NEW: create the group of a deeper block and its header datasets
+//   (spacing, origin of its first stored point, SW4 grid index).
+void ESSI3DHDF5::write_block_header(double h, double (&origin)[3],
+                                    int sw4grid) {
+#ifdef USE_HDF5
+  hid_t gid = H5Gcreate2(m_file_id, m_group.c_str(), H5P_DEFAULT, H5P_DEFAULT,
+                         H5P_DEFAULT);
+  if (gid < 0) {
+    cerr << "Error creating hdf5 group " << m_group << endl;
+    MPI_Abort(MPI_COMM_WORLD, -1);
+  }
+  essi_write_1d(gid, "ESSI xyz grid spacing", H5T_NATIVE_DOUBLE, 1, &h);
+  essi_write_1d(gid, "ESSI xyz origin", H5T_NATIVE_DOUBLE, 3, origin);
+  essi_write_1d(gid, "sw4 grid index", H5T_NATIVE_INT, 1, &sw4grid);
+  H5Gclose(gid);
+#endif
+}
 
 //-----------------------------------------------------------------------
 void ESSI3DHDF5::create_file(bool is_restart, bool is_root) {
@@ -335,7 +405,7 @@ void ESSI3DHDF5::write_topo(void* window_array) {
 }
 void ESSI3DHDF5::init_write_vel(bool isRestart, int ntimestep,
                                 int compressionMode, double compressionPar,
-                                int bufferInterval) {
+                                int bufferInterval, bool close_file) {
   bool debug = false;
   /* debug=true; */
 
@@ -449,7 +519,7 @@ void ESSI3DHDF5::init_write_vel(bool isRestart, int ntimestep,
     for (int c = 0; c < 3; c++) {
       dspace = H5Screate_simple(num_dims, m_cycle_dims, m_cycle_dims);
       char var[100];
-      sprintf(var, "vel_%d ijk layout", c);
+      vel_name(c, var);  // [ESSI-6]
 
       if (isRestart) {
           dset = H5Dopen(m_file_id, var, H5P_DEFAULT);
@@ -464,8 +534,10 @@ void ESSI3DHDF5::init_write_vel(bool isRestart, int ntimestep,
       }
       H5Dclose(dset);
     }
-    H5Fclose(m_file_id);
-    m_file_id = 0;
+    if (close_file) {  // [ESSI-6]
+      H5Fclose(m_file_id);
+      m_file_id = 0;
+    }
   }
   H5Pclose(prop_id);
 #endif
@@ -544,7 +616,7 @@ void ESSI3DHDF5::write_vel(void* window_array, int comp, int cycle, int nstep) {
   }
 
   char var[100];
-  sprintf(var, "vel_%d ijk layout", comp);
+  vel_name(comp, var);  // [ESSI-6]
 #ifdef USE_HDF5_ASYNC
   dset = H5Dopen_async(m_file_id, var, H5P_DEFAULT, m_es_id);
 #else

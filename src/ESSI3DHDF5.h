@@ -45,8 +45,10 @@ class ESSI3DHDF5 {
  public:
   static ESSI3DHDF5* nil;
 
+  // [ESSI-6] group: "" for the top grid (root datasets), "grid_<m>" for the
+  //   deeper block m; its vel datasets are created in that group.
   ESSI3DHDF5(const std::string& filename, int (&global)[3], int (&window)[6],
-             bool ihavearray, int precision);
+             bool ihavearray, int precision, const std::string& group = "");
   ~ESSI3DHDF5();
 
   void create_file(bool is_restart, bool is_root);
@@ -55,11 +57,17 @@ class ESSI3DHDF5 {
                     double (&origin)[3], int cycle, double t, double dt,
                     int dumpInterval = 1);   // [ESSI-4] stored as 'dump interval'
   void write_topo(void* window_array);
+  // [ESSI-7] format version 2 root datasets and per-block group header
+  void write_multigrid_header(int nblocks, const std::vector<double>& refzmax);
+  void write_block_header(double h, double (&origin)[3], int sw4grid);
+  void share_file(const ESSI3DHDF5& owner);  // [ESSI-6] use owner's open file
 
   void write_vel(void* window_array, int comp, int cycle, int nstep);
 
+  // [ESSI-6] close_file=false keeps the file open on rank 0 so that the
+  //   datasets of further blocks can be created before it is closed.
   void init_write_vel(bool m_isRestart, int ntimestep, int ZFPmode,
-                      double ZFPpar, int dumpInterval);
+                      double ZFPpar, int dumpInterval, bool close_file = true);
 
   const std::string& filename() { return m_filename; };
   void set_ihavearray(bool ihavearray) { m_ihavearray = ihavearray; };
@@ -70,7 +78,10 @@ class ESSI3DHDF5 {
   ESSI3DHDF5();  // make it impossible to call default constructor
   ESSI3DHDF5(const ESSI3DHDF5& in);  // hide copy constructor
 
+  void vel_name(int comp, char* var);  // [ESSI-6] "[<group>/]vel_<c> ijk layout"
+
   std::string m_filename;
+  std::string m_group;  // [ESSI-6]
   bool m_ihavearray;
   int m_end_cycle;
   int m_window[6];

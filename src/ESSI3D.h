@@ -33,6 +33,7 @@
 #ifndef SW4_ESSI3D_H
 #define SW4_ESSI3D_H
 
+#include <array>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -82,7 +83,8 @@ class ESSI3D {
   void finalize_hdf5();
 
  protected:
-  void compute_image(Sarray& a_U, int a_comp, int cycle);
+  // [ESSI-6] a_block selects the output block (0 = top grid), see m_blockGrid
+  void compute_image(Sarray& a_U, int a_comp, int cycle, int a_block = 0);
 
   void write_image(int cycle, std::string& path, float_sw4 t, Sarray& a_Z);
 
@@ -126,20 +128,26 @@ class ESSI3D {
 
   EW* mEW;
 
-  ESSI3DHDF5* m_hdf5helper;
+  // [ESSI-6] one helper per output block; block 0 owns the file, the others
+  //   share its file id and write into the group /grid_<m>.
+  std::vector<ESSI3DHDF5*> m_hdf5helper;
 
   int m_cycle;
   int m_dumpInterval;    // Note: this cycle interval to start a new file
   int m_bufferInterval;  // Note: number of steps to buffer data before writting
                          // out
   int m_nbufstep;
-  int mWindow[6];      // Local in processor start + end indices for (i,j,k) for
-                       // last curvilinear grid
-  int mGlobalDims[6];  // Global start + end indices for (i,j,k) for last
-                       // curvilinear grid
-  double** m_doubleField;
-  float** m_floatField;
-  bool m_ihavearray;
+  // [ESSI-6] Per-block state. Block m = 0 is the top grid, block m+1 the grid
+  //   below block m. All of these used to be scalars for the top grid only.
+  int m_nblocks;
+  std::vector<int> m_blockGrid;  // SW4 grid index g of each block
+  std::vector<std::array<int, 6> > mWindow;  // Local in processor start + end
+                                             // indices for (i,j,k)
+  std::vector<std::array<int, 6> > mGlobalDims;  // Global start + end indices
+                                                 // for (i,j,k)
+  std::vector<double**> m_doubleField;
+  std::vector<float**> m_floatField;
+  std::vector<bool> m_ihavearray;
   int m_ntimestep;
   bool m_isRestart;
   int m_rank;
