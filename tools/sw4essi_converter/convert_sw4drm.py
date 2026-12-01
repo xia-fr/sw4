@@ -343,6 +343,117 @@ def get_essi_time_meta(ssi_fname):
     essiout.close()
     return t0, k
 
+def get_essi_blocks(ssi_fname):
+    """
+    [PY-20] NEW: the blocks (one per grid) of an ESSI file, see FORMATS.md section 1.
+
+    A file without 'format version' is version 1: one block, the root datasets.
+    Block 0 is the top grid (root datasets); block m >= 1 is the group /grid_<m>.
+
+    Returns
+    -------
+    blocks : list of dict
+        per block: 'prefix' (HDF5 path prefix of its datasets), 'h', 'x0', 'y0', 'z0'
+        (its ESSI origin), 'nx', 'ny', 'nz', 'chunks' (nt, nx, ny, nz of the HDF5
+        chunk), 'ztop' (z of its first row, 0 for block 0).
+    zref : np.ndarray
+        'refinement zmax': z of all refinement interfaces of the run (may be empty).
+    """
+    with h5py.File(ssi_fname, 'r') as f:
+        ver = int(f['format version'][0]) if 'format version' in f else 1
+        if ver not in (1, 2):
+            print('Error: ESSI file format version {} is not supported (1 and 2 are)'.format(ver))
+            exit(1)
+        nblk = int(f['number of grids'][0]) if ver >= 2 else 1
+        zref = np.zeros(0)
+        if 'refinement zmax' in f and f['refinement zmax'].shape is not None:   # zero-length or absent: none
+            zref = np.atleast_1d(f['refinement zmax'][()]).astype('f8')
+        blocks = []
+        for m in range(nblk):
+            g = f if m == 0 else f['grid_%d' % m]
+            dset = g['vel_0 ijk layout']
+            o = g['ESSI xyz origin'][:]
+            blocks.append({'prefix': '' if m == 0 else 'grid_%d/' % m,
+                           'h': float(g['ESSI xyz grid spacing'][0]),
+                           'x0': float(o[0]), 'y0': float(o[1]), 'z0': float(o[2]),
+                           'nx': dset.shape[1], 'ny': dset.shape[2], 'nz': dset.shape[3],
+                           'chunks': tuple(int(c) for c in (dset.chunks or dset.shape)),
+                           'ztop': 0.0 if m == 0 else float(o[2])})
+            if dset.shape[0] != f['vel_0 ijk layout'].shape[0]:
+                print('Error: block {} has {} time samples, block 0 has {}'.format(m, dset.shape[0], f['vel_0 ijk layout'].shape[0]))
+                exit(1)
+    return blocks, zref
+
+def check_drm_config(blocks, zref, origin, xyz_len, drm_h, mpi_rank):
+    """
+    [PY-21] NEW: checks of the DRM box against the blocks of the ESSI file (the
+    node file is only built from nodes that lie on the grid of their block).
+
+    Returns the index of the block that holds the box bottom (z = Lz) and the node
+    spacing of each block 0 .. that index. Rank 0 prints the error, every rank exits.
+    """
+    def fail(*lines):
+        if mpi_rank == 0:
+            for line in lines:
+                print(line)
+        exit(1)
+    tol = 1e-6
+    nb = len(blocks)
+    Lx, Ly, Lz = xyz_len
+    ztops = [b['ztop'] for b in blocks]
+    # all interfaces: those of the run (refinement zmax) and the tops of the blocks in the file
+    interfaces = sorted(set([round(float(z), 8) for z in zref] + [round(z, 8) for z in ztops[1:]]))
+    hmin = min(b['h'] for b in blocks)
+    for z in interfaces:
+        if abs(Lz - z) < tol*hmin:
+            fail('Error: the box bottom Lz = {:g} lies exactly on the refinement interface at z = {:g}.'.format(Lz, z),
+                 '       Move it into a grid: Lz <= {:g} (3 spacings above the interface of the grid above) or'.format(z),
+                 '       deeper than the interface by at least 4 spacings of the grid below.')
+    ibot = sum(1 for z in interfaces if z < Lz)
+    if ibot > nb - 1:
+        fail('Error: the box bottom Lz = {:g} is below the refinement interface at z = {:g}, whose grid is not in'.format(Lz, interfaces[nb-1]),
+             '       the ESSI file (it holds {} grid(s)). Increase depth in ssioutput beyond {:g} (plus the'.format(nb, Lz),
+             '       outside layers), or reduce Lz.')
+    blk = blocks[ibot]
+    hB = blk['h']
+    single = (nb == 1)
+    # [PY-10] a one-grid file may still be used with h a whole multiple of its spacing, as before
+    hn = drm_h if single else hB
+    if single:
+        q = drm_h/hB
+        if abs(q - round(q)) > tol:
+            fail('Error: DRM h = {:g} is not a whole multiple of the ESSI spacing {:g}.'.format(drm_h, hB))
+    elif abs(drm_h - hB) > 1e-9*hB:
+        fail('Error: DRM h = {:g}, but the box bottom Lz = {:g} lies in block {} (z from {:g}), whose spacing is {:g}.'.format(drm_h, Lz, ibot, blk['ztop'], hB),
+             '       Set h = {:g} in the DRM configuration.'.format(hB))
+    # x0, y0 on the lattice of the bottom block; this also aligns all finer blocks
+    for name, v, o in (('x0', origin[0], blk['x0']), ('y0', origin[1], blk['y0'])):
+        q = (v - o)/hB
+        if abs(q - round(q)) > tol:
+            fail('Error: the box origin {} = {:g} is not on the grid of block {} (spacing {:g}, grid starts at {:g}).'.format(name, v, ibot, hB, o),
+                 '       Use {} = {:g} (nearest grid point).'.format(name, o + round(q)*hB))
+    for name, L in (('Lx', Lx), ('Ly', Ly)):
+        q = L/hn
+        if abs(q - round(q)) > tol:
+            fail('Error: {} = {:g} is not a whole multiple of the spacing {:g} of block {} ({:g} cells).'.format(name, L, hn, ibot, q),
+                 '       Use {} = {:g}.'.format(name, round(q)*hn))
+    q = (Lz - blk['ztop'])/hn
+    if abs(q - round(q)) > tol:
+        fail('Error: Lz - (top of block {}) = {:g} - {:g} is not a whole multiple of the spacing {:g} ({:g} cells).'.format(ibot, Lz, blk['ztop'], hn, q),
+             '       Use Lz = {:g}.'.format(blk['ztop'] + round(q)*hn))
+    if ibot > 0 and Lz - blk['ztop'] < 4*hn - tol*hn:
+        fail('Error: the box bottom Lz = {:g} is only {:g} spacings below the top of block {} (z = {:g}); the 4 layers'.format(Lz, (Lz - blk['ztop'])/hn, ibot, blk['ztop']),
+             '       of the DRM shell must lie in one grid. Use Lz >= {:g} (4 spacings of {:g}).'.format(blk['ztop'] + 4*hn, hn))
+    deeper = [z for z in interfaces if z > Lz]
+    if deeper and deeper[0] - Lz < 3*hn - tol*hn:
+        fail('Error: the box bottom Lz = {:g} is only {:g} spacings above the refinement interface at z = {:g}.'.format(Lz, (deeper[0] - Lz)/hn, deeper[0]),
+             '       The interpolation in SW4 needs 3 spacings of {:g} between them. Use Lz <= {:g}.'.format(hn, deeper[0] - 3*hn))
+    for b in range(ibot):   # the rows of every block above the bottom block end on its interface
+        q = (ztops[b+1] - ztops[b])/blocks[b]['h']
+        if abs(q - round(q)) > tol:
+            fail('Error: block {} spans {:g} to {:g}, not a whole number of its spacing {:g}: the ESSI file is inconsistent.'.format(b, ztops[b], ztops[b+1], blocks[b]['h']))
+    return ibot, [b['h'] for b in blocks[:ibot+1]] if not single else [drm_h]
+
 def write_to_hdf5_range(h5_fname, gname, dname, data, mystart, myend):
     """
     Writes data to the hdf5 file within a given range.
@@ -389,12 +500,34 @@ def write_to_hdf5_range_2d(h5_fname, gname, dname, data, mystart, myend):
     dset[mystart:myend,:] = data[:,:]
     h5file.close()
 
+def write_node_runs(h5_fname, idx, xyz_part, motion_part):
+    """
+    [PY-22] NEW: writes the nodes of this rank at their own positions in the file.
+    idx : increasing global node numbers of this rank's nodes; xyz_part (n,3) and
+    motion_part (3n,nt) are their rows. The nodes of a rank are not contiguous
+    in the file (it is ordered block by block, not by rank), so each run of
+    consecutive node numbers is written by itself. For one rank that is a single
+    write of everything, as before.
+    """
+    idx = np.asarray(idx, dtype=np.int64)
+    if len(idx) == 0:
+        return
+    brk = np.flatnonzero(np.diff(idx) != 1) + 1
+    run_start = np.concatenate(([0], brk))
+    run_end = np.concatenate((brk, [len(idx)]))
+    with h5py.File(h5_fname, 'r+', rdcc_nbytes=128*1024**2) as h5file:
+        xyz_dset, mot_dset = h5file['xyz'], h5file['node_motion_data']
+        for s, e in zip(run_start, run_end):
+            a = int(idx[s])
+            xyz_dset[a:a+(e-s), :] = xyz_part[s:e, :]
+            mot_dset[3*a:3*(a+(e-s)), :] = motion_part[3*s:3*e, :]
+
 def create_hdf5_csv(
     h5_fname, ncoord, tsteprange, 
     essi_dt, out_h,
     gen_vel, gen_acc, gen_dis,
     lonlat, az, sbdmn_0, sbdmn_len,
-    essi_h=None, layers_in=4, layers_out=0, peak=None
+    essi_h=None, layers_in=4, layers_out=0, peak=None, blk_meta=None
 ) -> None:
     """
     Sets up the HDF5 file to save node motions into.
@@ -437,6 +570,20 @@ def create_hdf5_csv(
     # [PY-17] NEW: peak |motion| per component over all nodes (reference only)
     if peak is not None:
         dset = h5file.create_dataset('peak_motion', data=peak, dtype='f8')
+    # [PY-21] NEW: format version 2, the blocks of the file (FORMATS.md section 2).
+    #   Nodes are ordered block by block, block 0 (top grid) first.
+    if blk_meta is not None:
+        nblk = len(blk_meta['block_h'])
+        h5file.create_dataset('format_version', data=[2], dtype='i4')
+        h5file.create_dataset('n_blocks', data=[nblk], dtype='i4')
+        h5file.create_dataset('node_block', data=blk_meta['node_block'], dtype='i4')
+        h5file.create_dataset('block_h', data=blk_meta['block_h'], dtype='f8')
+        h5file.create_dataset('block_ztop', data=blk_meta['block_ztop'], dtype='f8')
+        h5file.create_dataset('block_zbot', data=blk_meta['block_zbot'], dtype='f8')
+        h5file.create_dataset('block_node_start', data=blk_meta['block_node_start'], dtype='i8')
+        h5file.create_dataset('block_layers_in', data=[layers_in]*nblk, dtype='i4')
+        h5file.create_dataset('block_layers_out', data=[layers_out]*nblk, dtype='i4')
+        h5file.create_dataset('refinement_zmax', data=np.asarray(blk_meta['refinement_zmax'], dtype='f8'))
     
     h5file.close()
 
@@ -452,22 +599,19 @@ def chunkid_to_start(cid, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z):
     z = cid - y*nchk_z - x*nchk_z*nchk_y
     return int(x*chk_x), int(y*chk_y), int(z*chk_z)
 
-def get_chunk_size(ssi_fname):
-    fid = h5py.File(ssi_fname, 'r')
-    dims = fid['vel_0 ijk layout'].chunks
-    if not dims:
-        dims = fid['vel_0 ijk layout'].shape
-    fid.close()
-    #print('Chunk size:', dims)
-    return int(dims[0]), int(dims[1]), int(dims[2]), int(dims[3])
-
-def get_nchunk_from_coords(x, y, z, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z):
+def get_nchunk_from_coords(x, y, z, node_block, chk, nchk):
+    """
+    [PY-23] CHANGED: chunks are numbered per block; a chunk is the pair (block, cid).
+    chk[b] = (chk_x, chk_y, chk_z) and nchk[b] = (nchk_x, nchk_y, nchk_z) of block b.
+    The pairs are numbered in the order the nodes first need them (as before).
+    """
     if len(x) != len(y) or len(y) != len(z):
         print('Not equal sizes of the x,y,z coordinates array')
     chk_ids = {}
     cnt = 0
     for i in range(0, len(x)):
-        cid = coord_to_chunkid(x[i], y[i], z[i], chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z)
+        b = int(node_block[i])
+        cid = (b, coord_to_chunkid(x[i], y[i], z[i], *chk[b], *nchk[b]))
         if cid not in chk_ids:
             chk_ids[cid] = cnt
             cnt += 1
@@ -476,13 +620,23 @@ def get_nchunk_from_coords(x, y, z, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z)
 def coord_to_str_3d(x, y, z):
     return str(x)+','+str(y)+','+str(z)
 
+def node_key(b, x, y, z):
+    """[PY-23] key of the series of the node at grid index (x, y, z) of block b"""
+    return str(b) + ':' + coord_to_str_3d(int(x), int(y), int(z))
+
 def str_to_coord_3d(s):
     val = s.split(',')
     return int(val[0]), int(val[1]), int(val[2])
     
-def read_hdf5_by_chunk(ssi_fname, data_dict, comp, cids_dict, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z, chk_t, mpi_rank, verbose, peak=None, keep=None):
+def read_hdf5_by_chunk(ssi_fname, data_dict, comp, cids_dict, blocks, chk, nchk, mpi_rank, verbose, peak=None, keep=None):
     """
     Reads the series of this rank's nodes, one ESSI chunk at a time.
+
+    [PY-23] CHANGED: the ESSI file can hold several blocks. cids_dict is keyed by
+      (block, chunk id), data_dict by 'block:x,y,z' (indices in the block's own
+      dataset 'vel_<comp> ijk layout' under blocks[block]['prefix']), chk[b] and
+      nchk[b] are the chunk and chunk-count shapes (x, y, z) of block b; the time
+      chunk is blocks[b]['chunks'][0]. Everything else is as for one block.
 
     [PY-17] peak : optional (3,) array. peak[comp] is raised to the largest
       |value| of the node series as they are read (all ESSI time steps of the
@@ -504,18 +658,21 @@ def read_hdf5_by_chunk(ssi_fname, data_dict, comp, cids_dict, chk_x, chk_y, chk_
       over all of its time steps, before the other samples are dropped.
     """
     fid = h5py.File(ssi_fname, 'r')
-    dset_name = 'vel_' + str(int(comp)) + ' ijk layout'
-    dset = fid[dset_name]
-    nt_all = dset.shape[0]
-    nread = math.ceil(nt_all / chk_t)
     ncid = len(cids_dict)
     t_begin = time.time()
     next_report = 0.1
-    for icid, cids_iter in enumerate(cids_dict):
-        start_x, start_y, start_z = chunkid_to_start(cids_iter, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z)
+    for icid, cids_key in enumerate(cids_dict):
+        ib, cids_iter = cids_key
+        dset_name = blocks[ib]['prefix'] + 'vel_' + str(int(comp)) + ' ijk layout'
+        dset = fid[dset_name]
+        chk_t = blocks[ib]['chunks'][0]
+        chk_x, chk_y, chk_z = chk[ib]
+        nt_all = dset.shape[0]
+        nread = math.ceil(nt_all / chk_t)
+        start_x, start_y, start_z = chunkid_to_start(cids_iter, chk_x, chk_y, chk_z, *nchk[ib])
         # positions of this chunk's nodes inside the chunk (built once per chunk)
-        keys = list(cids_dict[cids_iter])
-        loc = np.array([str_to_coord_3d(k) for k in keys], dtype=np.int64).reshape(-1, 3)
+        keys = list(cids_dict[cids_key])
+        loc = np.array([str_to_coord_3d(k.split(':', 1)[1]) for k in keys], dtype=np.int64).reshape(-1, 3)
         xi, yi, zi = loc[:, 0] % chk_x, loc[:, 1] % chk_y, loc[:, 2] % chk_z
         if keep is None:
             keep = range(0, nt_all)
@@ -552,7 +709,7 @@ def read_hdf5_by_chunk(ssi_fname, data_dict, comp, cids_dict, chk_x, chk_y, chk_
                 next_report += 0.1
     fid.close()
 
-def get_essi_compression(ssi_fname):
+def get_essi_compression(ssi_fname, dname='vel_0 ijk layout'):
     """
     [PY-17] NEW: how the ESSI node series are compressed.
 
@@ -571,7 +728,7 @@ def get_essi_compression(ssi_fname):
     info = {'kind': 'none', 'text': 'not compressed', 'tolerance': None}
     try:
         with h5py.File(ssi_fname, 'r') as f:
-            plist = f['vel_0 ijk layout'].id.get_create_plist()
+            plist = f[dname].id.get_create_plist()   # [PY-23] dname: dataset of any block
             for i in range(plist.get_nfilters()):
                 fid, flags, cd, name = plist.get_filter(i)
                 if fid == 32013:
@@ -617,7 +774,7 @@ def surface_noise_factor(npts, frac=0.5):
         total += abs(w)
     return total
 
-def report_peak_and_zfp(ssi_fname, peak, layers_in, layers_out, target=1e-4):
+def report_peak_and_zfp(ssi_fname, peak, layers_in, layers_out, target=1e-4, dnames=('vel_0 ijk layout',)):
     """
     [PY-17] NEW: prints the peak of the extracted node motions and what the
     compression of the ESSI file means for them, with a zfp-accuracy to use.
@@ -632,8 +789,21 @@ def report_peak_and_zfp(ssi_fname, peak, layers_in, layers_out, target=1e-4):
     print('\n--- Peak node motion and ESSI compression ---')
     print('Peak |motion| over the DRM nodes, all ESSI time steps: x {:.4g}, y {:.4g}, z {:.4g}  (largest: {:.4g})'.format(
         peak[0], peak[1], peak[2], pmax))
-    comp = get_essi_compression(ssi_fname)
-    print('ESSI file compression: ' + comp['text'])
+    # [PY-23] CHANGED: compression is read for each block (dnames: one dataset per
+    #   block); one line if all blocks agree, else one per block, and the
+    #   recommendation below is for the block with the coarsest compression
+    comps = [get_essi_compression(ssi_fname, d) for d in dnames]
+    if all(c == comps[0] for c in comps):
+        comp = comps[0]
+        print('ESSI file compression: ' + comp['text'])
+    else:
+        for b, c in enumerate(comps):
+            print('ESSI file compression, block {}: {}'.format(b, c['text']))
+        def _coarseness(c):
+            return (2, 0) if c['kind'] not in ('none', 'lossless', 'zfp-accuracy') else \
+                   ((1, c['tolerance']) if c['kind'] == 'zfp-accuracy' else (0, 0))
+        comp = max(comps, key=_coarseness)
+        print('The report below is for the block with the coarsest compression ({}).'.format(comp['text']))
     if pmax <= 0:
         print('All node motions are zero: no zfp-accuracy recommendation.')
         return
@@ -663,6 +833,57 @@ def report_peak_and_zfp(ssi_fname, peak, layers_in, layers_out, target=1e-4):
         print('     mode, zfp-accuracy={:g} would keep it at or below {:.3g} % of the peak motion.'.format(rec, 100*target))
     print('  (The recommendation is the power of ten at or below {:g} x the peak motion.)\n'.format(target))
 
+def report_interface_continuity(comm, mpi_rank, node_block, x, y, z, hs, ztops, owner, key_of, series, nsteps, pmax):
+    """
+    [PY-24] NEW: informational check, never fatal. On each interface row, the shell
+    nodes that exist in both blocks at the same x, y, z (every second point of the
+    fine block) are compared: the largest |fine - coarse| over the kept time samples
+    and the same as a fraction of the peak motion pmax. Collective: the series of
+    a pair may be on different ranks, so the pairs are collected on rank 0 in
+    batches (sum of buffers that are zero except where a rank owns the node).
+    x, y, z : node coordinates relative to the DRM origin; hs : node spacing of each
+    block; ztops : z of the first row of each block; owner : rank that read each
+    node; key_of(g) : key of node g in the series dicts (3 components).
+    """
+    lines = []
+    for b in range(len(ztops) - 1):
+        zi = ztops[b+1]
+        # block b (above) is the fine one, block b+1 (below) the coarse one
+        r = hs[b+1]/hs[b]
+        if abs(r - round(r)) > 1e-6:
+            lines.append('Interface z = {:g} (blocks {}|{}): spacings {:g} and {:g} are not a whole ratio, not compared.'.format(zi, b, b+1, hs[b], hs[b+1]))
+            continue
+        tol = 1e-6*hs[b]
+        ia = np.flatnonzero((node_block == b) & (np.abs(z - zi) < tol))
+        ib = np.flatnonzero((node_block == b+1) & (np.abs(z - zi) < tol))
+        u = hs[b]
+        def pkey(g):
+            return (np.rint(x[g]/u).astype(np.int64) + 2**24)*2**26 + (np.rint(y[g]/u).astype(np.int64) + 2**24)
+        _, ja, jb = np.intersect1d(pkey(ia), pkey(ib), return_indices=True)
+        pa, pb = ia[ja], ib[jb]   # pa: node in the fine block b, pb: the same point in the coarse block b+1
+        nbatch = max(1, int(64e6 // (24*max(nsteps, 1))))
+        maxdiff = 0.0
+        for s0 in range(0, len(pa), nbatch):
+            ga, gb = pa[s0:s0+nbatch], pb[s0:s0+nbatch]
+            buf = np.zeros((len(ga), 2, 3, nsteps), dtype='f4')
+            for p in range(len(ga)):
+                for side, g in ((0, ga[p]), (1, gb[p])):
+                    if owner[g] == mpi_rank:
+                        k = key_of(g)
+                        for c in range(3):
+                            buf[p, side, c, :] = series[c][k]
+            tot = np.zeros_like(buf) if mpi_rank == 0 else None
+            comm.Reduce(buf, tot, op=MPI.SUM, root=0)
+            if mpi_rank == 0:
+                maxdiff = max(maxdiff, float(np.max(np.abs(tot[:, 1].astype('f8') - tot[:, 0].astype('f8')))))
+        lines.append('Interface z = {:g} (blocks {}|{}): {} nodes stored in both blocks; largest |fine - coarse| = {:.4g} = {:.3g} of the peak motion.'.format(
+            zi, b, b+1, len(pa), maxdiff, maxdiff/pmax if pmax > 0 else 0.0))
+    if mpi_rank == 0:
+        print('\n--- Continuity across refinement interfaces (information only) ---')
+        for line in lines:
+            print(line)
+        print('SW4 enforces continuity of the motion across an interface, so a value well above the compression error points to compression or to a problem with the file.\n')
+
 def generate_acc_dis_time(ssi_fname,
     subdomain_origin, subdomain_xyz_len,
     user_x0, user_y0, user_z0, n_coord,
@@ -673,6 +894,7 @@ def generate_acc_dis_time(ssi_fname,
     drm_h=None,
     essi_dump_interval=0,
     layers_in=4, layers_out=0,
+    blocks=None, node_block=None, blk_meta=None,
 ) -> None:
     """
     The function which does the extraction of DRM boundary data and
@@ -708,7 +930,9 @@ def generate_acc_dis_time(ssi_fname,
     # [PY-10] NEW: spacing written to the output file. SW4 sets its DRM grid
     #   spacing from it, so it has to be the spacing the nodes were generated on.
     out_h = essi_h if drm_h is None else float(drm_h)
-    if mpi_rank == 0:
+    if mpi_rank == 0 and len(blocks) > 1:   # [PY-21] per-block spacings are reported in convert_drm
+        print('DRM node spacing h = {:g} (spacing of the block that holds the box bottom; top block: {:g}).'.format(out_h, essi_h))
+    elif mpi_rank == 0:
         if abs(out_h - essi_h) > 1e-9*essi_h:
             print('DRM node spacing h = {:g} differs from ESSI spacing h = {:g} (ratio {:g}). '
                   'This script does not interpolate: every node must lie on the ESSI grid.'.format(
@@ -797,9 +1021,16 @@ def generate_acc_dis_time(ssi_fname,
     # Convert user coordinate to sw4 coordinate, relative to ESSI domain (potentially a subset of SW4 domain)
     # user_x,user_y,user_z := coordinates in ESSI subdomain
     # user_x0,user_y0,user_z0 := coordinates in DRM boundary subdomain
-    ref_coord = np.array([essi_x0, essi_y0, essi_z0])
+    # [PY-21] CHANGED: relative to the ESSI origin of the block the node belongs to
+    nblk = len(blocks)
+    block_h = np.array([blk['h'] for blk in blocks])   # spacing of the stored data of each block
     user_x, user_y, user_z = user_x0, user_y0, user_z0
-    user_essi_x, user_essi_y, user_essi_z = convert_to_essi_coord(user_x, user_y, user_z, ref_coord, subdomain_origin)
+    user_essi_x, user_essi_y, user_essi_z = np.empty(n_coord), np.empty(n_coord), np.empty(n_coord)
+    for b, blk in enumerate(blocks):
+        m = node_block == b
+        ref_coord = np.array([blk['x0'], blk['y0'], blk['z0']])
+        user_essi_x[m], user_essi_y[m], user_essi_z[m] = convert_to_essi_coord(user_x[m], user_y[m], user_z[m], ref_coord, subdomain_origin)
+    node_ref = np.array([[blk['x0'], blk['y0'], blk['z0']] for blk in blocks])[node_block]   # origin of each node's block
 
     # debug print
     nprint = 0
@@ -820,9 +1051,14 @@ def generate_acc_dis_time(ssi_fname,
         # [PY-15] the plot is in SW4 coordinates, so the ESSI origin is added back
         #   to the ESSI-relative node coordinates (it used to be left out, which
         #   drew the nodes shifted when the ESSI volume did not start at the origin)
-        plot_coords(essi_x0, essi_y0, essi_z0, essi_h, essi_nx, essi_ny, essi_nz,
-                    user_essi_x[::plot_stride] + essi_x0, user_essi_y[::plot_stride] + essi_y0,
-                    user_essi_z[::plot_stride] + essi_z0, save_path)
+        # [PY-21] the domain box is the union of the blocks: they share the x, y
+        #   extent, and z runs from the top of block 0 to the last stored row of the
+        #   deepest block in the output. The origin added back is that of the node's block.
+        zlast = max(blk['z0'] + (blk['nz']-1)*blk['h'] for blk in blocks)
+        nz_plot = essi_nz if nblk == 1 else (zlast - essi_z0)/essi_h + 1
+        plot_coords(essi_x0, essi_y0, essi_z0, essi_h, essi_nx, essi_ny, nz_plot,
+                    (user_essi_x + node_ref[:, 0])[::plot_stride], (user_essi_y + node_ref[:, 1])[::plot_stride],
+                    (user_essi_z + node_ref[:, 2])[::plot_stride], save_path)
 
     if plot_only:
         if mpi_rank == 0:
@@ -836,10 +1072,16 @@ def generate_acc_dis_time(ssi_fname,
     #   essi_x0 .. essi_x0+length, and the grid index below subtracted the ESSI
     #   origin a second time. Both were only right for an ESSI volume that starts
     #   at x = y = z = 0; any other ssioutput window was rejected.
-    edge_tol = 1e-6*essi_h
-    if np.min(user_essi_x) < -edge_tol or np.max(user_essi_x) > essi_x_len_max + edge_tol or \
-       np.min(user_essi_y) < -edge_tol or np.max(user_essi_y) > essi_y_len_max + edge_tol or \
-       np.min(user_essi_z) < -edge_tol or np.max(user_essi_z) > essi_z_len_max + edge_tol:
+    # [PY-21] CHANGED: the test is made for each block, against the data stored for it.
+    bad_blocks = []
+    for b, blk in enumerate(blocks):
+        m = node_block == b
+        edge_tol = 1e-6*blk['h']
+        if np.min(user_essi_x[m]) < -edge_tol or np.max(user_essi_x[m]) > (blk['nx']-1)*blk['h'] + edge_tol or \
+           np.min(user_essi_y[m]) < -edge_tol or np.max(user_essi_y[m]) > (blk['ny']-1)*blk['h'] + edge_tol or \
+           np.min(user_essi_z[m]) < -edge_tol or np.max(user_essi_z[m]) > (blk['nz']-1)*blk['h'] + edge_tol:
+            bad_blocks.append(b)
+    if bad_blocks:
         if mpi_rank == 0:
             print('Error: all DRM nodes should be within the ESSI volume for extracting the motion')
             if layers_out > 0:
@@ -847,10 +1089,26 @@ def generate_acc_dis_time(ssi_fname,
                 print('       The file is to hold {} layer(s) of nodes OUTSIDE the DRM box, so the ssioutput volume'.format(layers_out))
                 print('       has to extend at least {:g} beyond the box on all four sides and below its bottom.'.format(layers_out*out_h))
                 print('       Either widen/deepen the ssioutput window, or use --layersout 0.')
-            print('while (in SW4 coordinates):')
-            print('\t','Min/Max ESSI x:',essi_x0,essi_x0+essi_x_len_max,'Min/Max node x:',np.min(user_essi_x)+essi_x0,np.max(user_essi_x)+essi_x0)
-            print('\t','Min/Max ESSI y:',essi_y0,essi_y0+essi_y_len_max,'Min/Max node y:',np.min(user_essi_y)+essi_y0,np.max(user_essi_y)+essi_y0)
-            print('\t','Min/Max ESSI z:',essi_z0,essi_z0+essi_z_len_max,'Min/Max node z:',np.min(user_essi_z)+essi_z0,np.max(user_essi_z)+essi_z0)
+            for b in bad_blocks:
+                blk = blocks[b]
+                m = node_block == b
+                xl, yl, zl = (blk['nx']-1)*blk['h'], (blk['ny']-1)*blk['h'], (blk['nz']-1)*blk['h']
+                print('Block {} (spacing {:g}) while (in SW4 coordinates):'.format(b, blk['h']))
+                print('\t','Min/Max ESSI x:',blk['x0'],blk['x0']+xl,'Min/Max node x:',np.min(user_essi_x[m])+blk['x0'],np.max(user_essi_x[m])+blk['x0'])
+                print('\t','Min/Max ESSI y:',blk['y0'],blk['y0']+yl,'Min/Max node y:',np.min(user_essi_y[m])+blk['y0'],np.max(user_essi_y[m])+blk['y0'])
+                print('\t','Min/Max ESSI z:',blk['z0'],blk['z0']+zl,'Min/Max node z:',np.min(user_essi_z[m])+blk['z0'],np.max(user_essi_z[m])+blk['z0'])
+                # [PY-21] how far the ssioutput volume has to reach
+                for name, v, vlen in (('x', user_essi_x[m], xl), ('y', user_essi_y[m], yl)):
+                    if np.min(v) < -1e-6*blk['h']:
+                        print('\tThe ssioutput window has to extend at least {:g} further to lower {} (xmin/ymin).'.format(-np.min(v), name))
+                    if np.max(v) > vlen + 1e-6*blk['h']:
+                        print('\tThe ssioutput window has to extend at least {:g} further to higher {} (xmax/ymax).'.format(np.max(v) - vlen, name))
+                if np.max(user_essi_z[m]) > zl + 1e-6*blk['h']:
+                    print('\tThe ssioutput depth has to be at least {:g} (it is {:g}); if this block ends at a refinement interface'.format(
+                        np.max(user_essi_z[m]) + blk['z0'], zl + blk['z0']))
+                    print('\tthat is not enough: reduce --layersout or Lz so that the nodes stay above the interface.')
+            if nblk > 1:
+                print('\tThe blocks share one window (snapped outward on the coarsest grid): the largest extension above applies.')
             
             debugfile = save_path + '/user_essi_xyz.npy'
             print('\tcheck the node coordinates relative to the ESSI origin in file \'{}\''.format(debugfile))
@@ -859,9 +1117,10 @@ def generate_acc_dis_time(ssi_fname,
     
     # Convert to array location (spacing is 1), floating-point
     # [PY-15] the coordinates are already relative to the ESSI origin
-    coord_x = user_essi_x / essi_h
-    coord_y = user_essi_y / essi_h
-    coord_z = user_essi_z / essi_h
+    # [PY-21] in units of the spacing of the node's own block
+    coord_x = user_essi_x / block_h[node_block]
+    coord_y = user_essi_y / block_h[node_block]
+    coord_z = user_essi_z / block_h[node_block]
     
     # [PY-14] CHANGED: spatial interpolation removed from this script.
     #   SW4 now interpolates the node motions itself when the grid
@@ -878,10 +1137,10 @@ def generate_acc_dis_time(ssi_fname,
         if mpi_rank == 0:
             ibad = int(np.argmax(off_grid))
             print('Error: {} of {} DRM nodes are off the ESSI grid, e.g. the node at grid index '
-                  '({:g}, {:g}, {:g}).'.format(int(np.sum(off_grid)), n_coord,
-                                              coord_x[ibad], coord_y[ibad], coord_z[ibad]))
+                  '({:g}, {:g}, {:g}) of block {}.'.format(int(np.sum(off_grid)), n_coord,
+                                              coord_x[ibad], coord_y[ibad], coord_z[ibad], int(node_block[ibad])))
             print('       This script no longer interpolates in space. Put the DRM origin on the ESSI')
-            print('       grid and set h in the DRM CSV to the ESSI spacing ({:g}). For a finer DRM run,'.format(essi_h))
+            print('       grid and set h in the DRM CSV to the ESSI spacing ({:g}). For a finer DRM run,'.format(block_h[node_block[ibad]]))
             print('       give its grid spacing to SW4 instead: DRM file=... h=<spacing>')
         exit(1)
     # all nodes are on the grid: snap the indices so that int() below can
@@ -893,45 +1152,41 @@ def generate_acc_dis_time(ssi_fname,
     #for i in range(0, len(user_essi_x)):
     #    print('(%.2f, %.2f, %.2f)' % (coord_x[i], coord_y[i], coord_z[i]))
     
-    chk_t, chk_x, chk_y, chk_z = get_chunk_size(ssi_fname)
-    if chk_t <= 0 or chk_x <= 0 or chk_y <= 0 or chk_z <= 0:
-        print('Error getting chunk size from essi file', chk_t, chk_x, chk_y, chk_z)
-        exit(0)
+    # [PY-23] CHANGED: chunk shapes are per block
+    chk = [list(blk['chunks'][1:]) for blk in blocks]   # (chk_x, chk_y, chk_z) of each block
+    for b, blk in enumerate(blocks):
+        if min(blk['chunks']) <= 0:
+            print('Error getting chunk size from essi file', blk['chunks'])
+            exit(0)
     
-    nchk_x = int(np.ceil(essi_nx/chk_x))
-    nchk_y = int(np.ceil(essi_ny/chk_y))
-    nchk_z = int(np.ceil(essi_nz/chk_z))
-    if nchk_x <= 0 or nchk_y <= 0 or nchk_z <= 0:
-        print('Error getting number of chunks', nchk_x, nchk_y, nchk_z)
+    nchk = [[int(np.ceil(blk[n]/chk[b][i])) for i, n in enumerate(('nx', 'ny', 'nz'))] for b, blk in enumerate(blocks)]
+    if min(min(n) for n in nchk) <= 0:
+        print('Error getting number of chunks', nchk)
         exit(0) 
     
     if verbose and mpi_rank == 0:
-        print('Essi file: chk_t, chk_x, chk_y, chk_z =', chk_t, chk_x, chk_y, chk_z, ', nchk_x, nchk_y, nchk_z =', nchk_x, nchk_y, nchk_z)
+        print('Essi file: chunks (t, x, y, z) per block =', [blk['chunks'] for blk in blocks], ', number of chunks (x, y, z) =', nchk)
     
     ntry = 0
     ntry_max = 1
-    nchk = 0
+    nchk_tot = 0
     # Try to reduce the chunk size if the number of chunks is less than half the number of ranks
-    while(nchk < 0.5*mpi_size):
+    while(nchk_tot < 0.5*mpi_size):
         if ntry > 0:
-            if ntry % 3 == 1 and chk_x % 2 == 0:
-                # chk_x /= 2
-                chk_x = int(chk_x/2)
-            elif ntry % 3 == 2 and chk_y % 2 == 0:
-                # chk_y /= 2     
-                chk_y = int(chk_y/2)    
-            elif ntry % 3 == 0 and chk_z % 2 == 0:
-                # chk_z /= 2  
-                chk_z = int(chk_z/2)
+            for b in range(nblk):
+                if ntry % 3 == 1 and chk[b][0] % 2 == 0:
+                    chk[b][0] = int(chk[b][0]/2)
+                elif ntry % 3 == 2 and chk[b][1] % 2 == 0:
+                    chk[b][1] = int(chk[b][1]/2)
+                elif ntry % 3 == 0 and chk[b][2] % 2 == 0:
+                    chk[b][2] = int(chk[b][2]/2)
         
         # Find chunks where all the user input coordinates are
-        # cids_dict format: {cid1:index1_in_all_cids,}
-        nchk, cids_dict = get_nchunk_from_coords(coord_x, coord_y, coord_z, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z)
-        # if mpi_rank == 0:
-        #   print('ntry, nchk, mpi_size, cids_dict, chk_x, chk_y, chk_z = ', ntry, nchk, mpi_size, cids_dict, chk_x, chk_y, chk_z)
+        # cids_dict format: {(block, cid1):index1_in_all_cids,}
+        nchk_tot, cids_dict = get_nchunk_from_coords(coord_x, coord_y, coord_z, node_block, chk, nchk)
         
-        if ntry == 0 and mpi_rank == 0 and nchk != mpi_size:
-            print('\nRecommend using', nchk, 'MPI rank(s)', 'instead of currently used', mpi_size, '\n')
+        if ntry == 0 and mpi_rank == 0 and nchk_tot != mpi_size:
+            print('\nRecommend using', nchk_tot, 'MPI rank(s)', 'instead of currently used', mpi_size, '\n')
         
         # Don't try too many times
         ntry += 1
@@ -939,7 +1194,7 @@ def generate_acc_dis_time(ssi_fname,
             break
     
     if verbose and mpi_rank == 0:
-        print(nchk, 'total chunks to read/distribute', 'using chunk size (', chk_x, chk_y, chk_z, ')')
+        print(nchk_tot, 'total chunks to read/distribute', 'using chunk sizes (x, y, z) per block', chk)
         print('All needed chuck ids and their order: cids_dict =', cids_dict)
     
     # Get the coordinates assigned to this rank
@@ -950,11 +1205,14 @@ def generate_acc_dis_time(ssi_fname,
     my_ncoord = np.zeros(1, dtype='int')
     my_user_coordinates = np.zeros((n_coord,3), dtype='f8')
     my_converted_coordinates = np.zeros((n_coord,3), dtype='f8')
-    my_cids_dict = {} # format: {cid1:{coord_str1,},}, all the chunks this rank reads
+    my_index = np.zeros(n_coord, dtype='i8')   # [PY-22] position of each of my nodes in the file
+    my_cids_dict = {} # format: {(block, cid1):{coord_str1,},}, all the chunks this rank reads
+    owner = np.zeros(n_coord, dtype=np.int32)   # [PY-24] rank that reads each node
     
     # Iterate over all of the coordinates
     for i in range(0, n_coord):
-        cid = coord_to_chunkid(coord_x[i], coord_y[i], coord_z[i], chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z)
+        ib = int(node_block[i])
+        cid = coord_to_chunkid(coord_x[i], coord_y[i], coord_z[i], *chk[ib], *nchk[ib])
         if cid < 0:
             print('Error with coord_to_chunkid', coord_x[i], coord_y[i], coord_z[i], cid)
             exit(0)
@@ -964,7 +1222,8 @@ def generate_acc_dis_time(ssi_fname,
         #     print('cid', cid, coord_x[i], coord_y[i], coord_z[i], 'reverse:', tmp0, tmp1, tmp2)
             
         # cids_dict stores the actual unique ids of chunks that contain input coordinates
-        if cids_dict[cid] % mpi_size == mpi_rank:
+        owner[i] = cids_dict[(ib, cid)] % mpi_size
+        if owner[i] == mpi_rank:
             # if verbose:
             #    print(i, coord_x[i], coord_y[i], coord_z[i], 'goes to chunk', cid, 'and rank', mpi_rank)
             my_user_coordinates[my_ncoord[0], 0] = user_x0[i]
@@ -974,8 +1233,9 @@ def generate_acc_dis_time(ssi_fname,
             my_converted_coordinates[my_ncoord[0], 0] = coord_x[i]
             my_converted_coordinates[my_ncoord[0], 1] = coord_y[i]
             my_converted_coordinates[my_ncoord[0], 2] = coord_z[i]
+            my_index[my_ncoord[0]] = i
             
-            coord_str = coord_to_str_3d(int(coord_x[i]), int(coord_y[i]), int(coord_z[i]))
+            coord_str = node_key(ib, coord_x[i], coord_y[i], coord_z[i])
             # coords_str_dict[coord_str] = 1
                     
             if coord_str not in read_coords_vel_0:
@@ -983,10 +1243,10 @@ def generate_acc_dis_time(ssi_fname,
                 read_coords_vel_1[coord_str] = None   # [PY-19] filled by read_hdf5_by_chunk
                 read_coords_vel_2[coord_str] = None   # [PY-19] filled by read_hdf5_by_chunk
 
-            if cid in my_cids_dict:
-                my_cids_dict[cid].add(coord_str)
+            if (ib, cid) in my_cids_dict:
+                my_cids_dict[(ib, cid)].add(coord_str)
             else:
-                my_cids_dict[cid] = {coord_str}
+                my_cids_dict[(ib, cid)] = {coord_str}
                 
             my_ncoord[0] += 1        
         #end if assigned to my rank
@@ -998,6 +1258,7 @@ def generate_acc_dis_time(ssi_fname,
     # Allocated more than needed previously, adjust
     my_user_coordinates.resize(my_ncoord[0], 3)
     my_converted_coordinates.resize(my_ncoord[0], 3)
+    my_index = my_index[:my_ncoord[0]]
     
     # if mpi_rank == 0:
     #     # print('read_coords_vel_0 =', read_coords_vel_0)
@@ -1014,27 +1275,31 @@ def generate_acc_dis_time(ssi_fname,
     my_peak = np.zeros(3, dtype='f8')   # [PY-17] peak |motion| per component on this rank
     if my_ncoord[0] > 0:
         # Read data by chunk and assign to read_coords_vel_012
-        read_hdf5_by_chunk(ssi_fname, read_coords_vel_0, 0, my_cids_dict, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z, chk_t, mpi_rank, verbose, my_peak, keep=tsteprange)
-        read_hdf5_by_chunk(ssi_fname, read_coords_vel_1, 1, my_cids_dict, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z, chk_t, mpi_rank, verbose, my_peak, keep=tsteprange)
-        read_hdf5_by_chunk(ssi_fname, read_coords_vel_2, 2, my_cids_dict, chk_x, chk_y, chk_z, nchk_x, nchk_y, nchk_z, chk_t, mpi_rank, verbose, my_peak, keep=tsteprange)
+        read_hdf5_by_chunk(ssi_fname, read_coords_vel_0, 0, my_cids_dict, blocks, chk, nchk, mpi_rank, verbose, my_peak, keep=tsteprange)
+        read_hdf5_by_chunk(ssi_fname, read_coords_vel_1, 1, my_cids_dict, blocks, chk, nchk, mpi_rank, verbose, my_peak, keep=tsteprange)
+        read_hdf5_by_chunk(ssi_fname, read_coords_vel_2, 2, my_cids_dict, blocks, chk, nchk, mpi_rank, verbose, my_peak, keep=tsteprange)
 
     # [PY-17] NEW: peak of the node motions over all ranks, and what the ESSI
     #   compression means for motions of that size (printed once, by rank 0)
+    # [PY-23] over all blocks; the compression is read for each block
     all_peak = np.zeros(3, dtype='f8')
     comm.Allreduce([my_peak, MPI.DOUBLE], [all_peak, MPI.DOUBLE], op=MPI.MAX)
     if mpi_rank == 0:
-        report_peak_and_zfp(ssi_fname, all_peak, layers_in, layers_out)
+        report_peak_and_zfp(ssi_fname, all_peak, layers_in, layers_out,
+                            dnames=[blk['prefix'] + 'vel_0 ijk layout' for blk in blocks])
+
+    # [PY-24] NEW: continuity of the motion across the refinement interfaces (informational)
+    if nblk > 1:
+        report_interface_continuity(comm, mpi_rank, node_block, user_x0, user_y0, user_z0, block_h,
+                                    [blk['ztop'] for blk in blocks], owner,
+                                    lambda g: node_key(int(node_block[g]), coord_x[g], coord_y[g], coord_z[g]),
+                                    (read_coords_vel_0, read_coords_vel_1, read_coords_vel_2), nsteps, float(np.max(all_peak)))
 
     # [PY-8] Downsampling in time: the samples in tsteprange (ESSI steps
     #   start_ts+tstep-1, start_ts+2*tstep-1, ... < end_ts) are kept.
     # [PY-19] CHANGED: this now happens inside read_hdf5_by_chunk (keep=tsteprange),
     #   as each chunk is read, so the full-length series are never held in memory.
     #   The series in read_coords_vel_* already have nsteps samples here.
-
-    # Calculate the offset from the global array
-    my_offset = 0
-    for i in range(0, mpi_rank):
-        my_offset += all_ncoord[i]
 
     # [PY-8] sized to the downsampled length (series were trimmed above)
     output_acc_all = np.zeros((my_ncoord[0]*3, nsteps), dtype='f4')
@@ -1051,7 +1316,7 @@ def generate_acc_dis_time(ssi_fname,
         z = my_converted_coordinates[iter_count, 2]
 
         if gen_vel:
-            coord_str = coord_to_str_3d(int(x), int(y), int(z))   # exact: indices were snapped in [PY-6]
+            coord_str = node_key(int(node_block[my_index[iter_count]]), x, y, z)   # exact: indices were snapped in [PY-6]
             output_vel_all[iter_count*3+0, :] = read_coords_vel_0[coord_str][:]
             output_vel_all[iter_count*3+1, :] = read_coords_vel_1[coord_str][:]
             output_vel_all[iter_count*3+2, :] = read_coords_vel_2[coord_str][:]
@@ -1065,15 +1330,16 @@ def generate_acc_dis_time(ssi_fname,
     # Write coordinates and boundary nodes (file created previously), in serial with baton passing
     comm.Barrier()
 
+    # [PY-22] CHANGED: the nodes of a rank go to their own rows (my_index), the file is in block order
     if output_format == "csv" or output_format == "DRM":
         if mpi_rank == 0:
             create_hdf5_csv(output_fname, n_coord, tsteprange, 
                 essi_dt, out_h, gen_vel, gen_acc, gen_dis,   # [PY-10] was essi_h
                 essi_lonlat, essi_az, subdomain_origin, subdomain_xyz_len,
-                essi_h=essi_h, layers_in=layers_in, layers_out=layers_out, peak=all_peak)   # [PY-16], [PY-17]
+                essi_h=essi_h, layers_in=layers_in, layers_out=layers_out, peak=all_peak,   # [PY-16], [PY-17]
+                blk_meta=blk_meta)   # [PY-21]
             if my_ncoord[0] > 0:
-                write_to_hdf5_range_2d(output_fname, '/', 'xyz', my_user_coordinates, my_offset, (my_offset+my_ncoord[0]))
-                write_to_hdf5_range(output_fname, '/', 'node_motion_data', output_vel_all, my_offset*3, (my_offset+my_ncoord[0])*3)  # [PY-8]
+                write_node_runs(output_fname, my_index, my_user_coordinates, output_vel_all)
             if mpi_size > 1:
                 comm.send(my_ncoord, dest=1, tag=11)
         else:
@@ -1081,8 +1347,7 @@ def generate_acc_dis_time(ssi_fname,
             if my_ncoord[0] > 0:
                 if verbose:
                     print('Rank', mpi_rank, 'start to write data')
-                write_to_hdf5_range_2d(output_fname, '/', 'xyz', my_user_coordinates, my_offset, (my_offset+my_ncoord[0]))
-                write_to_hdf5_range(output_fname, '/', 'node_motion_data', output_vel_all, my_offset*3, (my_offset+my_ncoord[0])*3)  # [PY-8]
+                write_node_runs(output_fname, my_index, my_user_coordinates, output_vel_all)
             if mpi_rank != mpi_size-1:
                 comm.send(my_ncoord, dest=mpi_rank+1, tag=11) 
     else:
@@ -1110,7 +1375,7 @@ def convert_csv(
     print('Warning: CSV settings file not implemented yet for convert_sw4drm.py...')
     return
 
-def generate_drm_shell_nodes(xyz_len, h, layers_in=4, layers_out=0):
+def generate_drm_shell_nodes(xyz_len, h, layers_in=4, layers_out=0, ztop=0.0, bottom=True):
     """
     [PY-16] NEW, replaces generate_drm_planes / generate_drm_nodes.
 
@@ -1137,15 +1402,27 @@ def generate_drm_shell_nodes(xyz_len, h, layers_in=4, layers_out=0):
     SW4 applies the same rule (DRMInterp.h), and recognises the main layers from
     the node coordinates and the box size, so the extra layers never change which
     grid points carry the DRM motions.
+
+    [PY-21] NEW: with several blocks this makes the nodes of one block. xyz_len[2]
+    is the depth of the block's rows that the nodes span below ztop (z of its first
+    row, the K = 0 row), K counts rows from there. For the block that holds the
+    box bottom (bottom=True) that is as above, with xyz_len[2] = Lz - ztop. A block
+    above it (bottom=False) holds only the side walls, on all rows K = 0 .. nz
+    (nz = rows down to its interface), and no outside rows below. With the defaults
+    (one block) the result is unchanged.
     """
     nx, ny, nz = (int(round(length/h)) for length in xyz_len)
     li, lo = layers_in, layers_out
-    I, J, K = np.meshgrid(np.arange(-lo, nx+lo+1), np.arange(-lo, ny+lo+1), np.arange(0, nz+lo+1), indexing='ij')
-    shell = (I <= li-1) | (I >= nx-li+1) | (J <= li-1) | (J >= ny-li+1) | (K >= nz-li+1)
-    main = shell & (I >= 0) & (I <= nx) & (J >= 0) & (J <= ny) & (K <= nz) & \
-           ((I <= 3) | (I >= nx-3) | (J <= 3) | (J >= ny-3) | (K >= nz-3))
+    kmax = nz + lo if bottom else nz
+    I, J, K = np.meshgrid(np.arange(-lo, nx+lo+1), np.arange(-lo, ny+lo+1), np.arange(0, kmax+1), indexing='ij')
+    shell = (I <= li-1) | (I >= nx-li+1) | (J <= li-1) | (J >= ny-li+1)
+    main = (I <= 3) | (I >= nx-3) | (J <= 3) | (J >= ny-3)
+    if bottom:
+        shell = shell | (K >= nz-li+1)
+        main = main | (K >= nz-3)
+    main = shell & (I >= 0) & (I <= nx) & (J >= 0) & (J <= ny) & (K <= nz) & main
     n_main = int(np.count_nonzero(main))
-    return I[shell]*float(h), J[shell]*float(h), K[shell]*float(h), n_main
+    return I[shell]*float(h), J[shell]*float(h), ztop + K[shell]*float(h), n_main
 
 def convert_drm(
     csv_fname, ssi_fname, save_path, 
@@ -1191,13 +1468,12 @@ def convert_drm(
         if mpi_rank == 0:
             print('Error: DRM h must be > 0, got', drm_h)
         exit(1)
-    for name, length in zip(('x', 'y', 'z'), drm_xyz_len):
-        n = length / drm_h
-        if abs(n - round(n)) > 1e-6:
-            if mpi_rank == 0:
-                print('Error: DRM {} length {:g} is not a multiple of DRM h = {:g} ({:g} cells)'.format(
-                    name, length, drm_h, n))
-            exit(1)
+    # [PY-21] CHANGED: this and the other checks of the box against the blocks of
+    #   the ESSI file are in check_drm_config: Lx, Ly and Lz - (top of the bottom
+    #   block) must be whole multiples of the spacing of the bottom block.
+    blocks, zref = get_essi_blocks(ssi_fname)
+    ibot, node_h = check_drm_config(blocks, zref, drm_xyz_0, drm_xyz_len, drm_h, mpi_rank)
+    blocks = blocks[:ibot+1]   # blocks entirely below the box bottom are left out
     
     # Generate the list of node coordinates given boundary information
     # - In SW4, the DRM boundary requires four layers of node motions.
@@ -1205,14 +1481,35 @@ def convert_drm(
     #   DRM boundary (so the origin is 0,0,0).
     # [PY-16] CHANGED: the file can also hold auxiliary layers (inside beyond the
     #   4 main ones, and outside the box) for the interpolation in SW4.
-    user_x, user_y, user_z, n_main = generate_drm_shell_nodes(drm_xyz_len, drm_h, layers_in, layers_out)
+    # [PY-21] CHANGED: nodes block by block, block 0 (top grid) first.
+    parts = []
+    for b, blk in enumerate(blocks):
+        zbot_b = drm_xyz_len[2] if b == ibot else blocks[b+1]['ztop']
+        parts.append(generate_drm_shell_nodes([drm_xyz_len[0], drm_xyz_len[1], zbot_b - blk['ztop']],
+                                              node_h[b], layers_in, layers_out, ztop=blk['ztop'], bottom=(b == ibot)))
+    user_x = np.concatenate([p[0] for p in parts])
+    user_y = np.concatenate([p[1] for p in parts])
+    user_z = np.concatenate([p[2] for p in parts])
+    node_block = np.concatenate([np.full(len(p[0]), b, dtype=np.int32) for b, p in enumerate(parts)])
+    n_main = sum(p[3] for p in parts)
     n_coord = user_x.shape[0]
+    block_node_start = np.concatenate(([0], np.cumsum([len(p[0]) for p in parts]))).astype(np.int64)
+    blk_meta = {'node_block': node_block, 'block_h': np.array(node_h), 'block_node_start': block_node_start,
+                'block_ztop': np.array([blk['ztop'] for blk in blocks]),
+                'block_zbot': np.array([float(np.max(p[2])) for p in parts]),
+                'refinement_zmax': zref}
     
     if mpi_rank == 0:
         print(f'Generating motions for {n_coord} nodes...')
         print('Layers of nodes: {} inside the DRM box, {} outside. {} nodes are the 4 main layers of the '
               'DRM shell, {} are auxiliary (for interpolation in SW4 only).'.format(
                   layers_in, layers_out, n_main, n_coord - n_main))
+        if len(blocks) > 1 or len(zref) > 0:   # [PY-21]
+            print('Box bottom z = {:g} is in block {} (spacing {:g}); nodes in {} block(s):'.format(
+                drm_xyz_len[2], ibot, node_h[ibot], len(blocks)))
+            for b, blk in enumerate(blocks):
+                print('  block {}: spacing {:g}, z {:g} to {:g}, {} nodes'.format(
+                    b, node_h[b], blk_meta['block_ztop'][b], blk_meta['block_zbot'][b], block_node_start[b+1] - block_node_start[b]))
     
     output_format = 'DRM'
     output_fname = save_path + '/' + output_format + 'NodeMotion.h5'
@@ -1226,7 +1523,8 @@ def convert_drm(
         mpi_rank, mpi_size, output_format,
         drm_h=drm_h,   # [PY-10]
         essi_dump_interval=essi_dump_interval,   # [PY-13]
-        layers_in=layers_in, layers_out=layers_out)   # [PY-16]
+        layers_in=layers_in, layers_out=layers_out,   # [PY-16]
+        blocks=blocks, node_block=node_block, blk_meta=blk_meta)   # [PY-21]
     
     return
 

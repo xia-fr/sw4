@@ -16,6 +16,12 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
    x = y = 0. With the default layers (see *Layers of nodes*) it must extend at
    least one grid spacing beyond the box on all four sides and below its bottom.
    The script stops with an error if a node lies outside it.
+
+   With mesh refinement SW4 writes one data block per grid (ESSI file format
+   version 2: block 0 is the top grid, in the root datasets; block m is the group
+   `/grid_m`; the spacing doubles from one block to the next, going down). All
+   blocks cover the same x, y window, and the row on a refinement interface is
+   stored in both blocks it separates. A file without `format version` is one block.
 2. **A DRM configuration CSV** (`-d`) that defines the DRM box, for example:
 
    ```
@@ -27,7 +33,21 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
    |---|---|
    | `drm_origin_x`, `drm_origin_y` | DRM box origin in the original SW4 coordinates (the box starts at the surface, z = 0) |
    | `x_length`, `y_length`, `depth` | Box size |
-   | `h` | Spacing of the DRM nodes written to the file. Use the ESSI spacing, also when the SW4 DRM run is to use a finer grid: give that grid spacing to SW4 with `DRM ... h=` and SW4 interpolates the node motions itself (see *Spatial interpolation*). Each box length must be a whole multiple of `h`, and every node must lie on the ESSI grid, otherwise the script stops with an error |
+   | `h` | Spacing of the DRM nodes written to the file. Use the ESSI spacing (with several blocks: the spacing of the block that holds the box bottom, z = `depth`; the script stops and names the value if it differs), also when the SW4 DRM run is to use a finer grid: give that grid spacing to SW4 with `DRM ... h=` and SW4 interpolates the node motions itself (see *Spatial interpolation*). Each box length must be a whole multiple of `h`, and every node must lie on the ESSI grid, otherwise the script stops with an error |
+
+With several blocks the box is checked against them, and the script stops with
+a message naming the value and a fix if:
+
+- `drm_origin_x/y` are not on the grid of the bottom block (counted from that block's
+  origin), or `x_length`, `y_length` are not whole multiples of its spacing
+  (this keeps the box on the grid of every finer block above it);
+- `depth` minus the top of the bottom block is not a whole multiple of its spacing;
+- `depth` lies on a refinement interface; or, when the bottom block is not the top
+  block, is less than 4 spacings below its top; or lies less than 3 spacings above
+  the next interface below (the interfaces are those of `refinement zmax` in the file);
+- a node, including the outside layers at the sides and below the bottom, lies
+  outside the data stored for its block. The message says how far the `ssioutput`
+  window (`xmin` ... `ymax`) or `depth` has to extend.
 
 ## Command-line options
 
@@ -48,17 +68,22 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
 
 1. **Generates the nodes.** Layers of nodes on the four sides and the bottom of
    the box, at spacing `h`: the 4 layers of the DRM shell plus auxiliary layers
-   for SW4's interpolation (see *Layers of nodes*).
+   for SW4's interpolation (see *Layers of nodes*). With several blocks, each
+   block the box reaches gets its own nodes (see *Blocks*).
 2. **Checks the nodes** lie inside the ESSI volume, and plots them (rank 0, at
-   most about 50,000 nodes, to `input_coordsXYZ/XZ/XY.png`).
-3. **Splits the work** over MPI ranks by ESSI chunk, and each rank reads only the
-   ESSI chunks its nodes need.
+   most about 50,000 nodes, to `input_coordsXYZ/XZ/XY.png`; with several blocks the
+   domain box drawn is the union of the blocks in the output).
+3. **Splits the work** over MPI ranks by ESSI chunk (a chunk of one block), and each
+   rank reads only the ESSI chunks its nodes need.
 4. **Checks every node is on the ESSI grid** (the script does not interpolate in
    space, see below), copies each node's series, and **downsamples in time** if
    `-t` is greater than 1.
 5. **Reports the peak node motion** and what the ESSI file's compression means
-   for it, with a `zfp-accuracy` to use (see *Peak motion and zfp-accuracy*).
-6. **Writes `DRMNodeMotion.h5`** in the save path, one rank at a time.
+   for it, with a `zfp-accuracy` to use (see *Peak motion and zfp-accuracy*). With
+   several blocks it also prints the continuity check across the interfaces.
+6. **Writes `DRMNodeMotion.h5`** in the save path, one rank at a time. The nodes
+   are in the file in the order the script generated them, whatever the number of
+   ranks (earlier versions put the nodes of rank 0 first, then those of rank 1, ...).
 
 ## Output file
 
@@ -67,13 +92,44 @@ It requires the Python packages numpy, scipy, pandas, h5py, mpi4py, hdf5plugin
 | `node_motion_data` | velocity, 3N x nt (float32); rows 3i, 3i+1, 3i+2 are ux, uy, uz of node i |
 | `xyz` | node coordinates relative to the DRM origin, N x 3 |
 | `dt` | time step of the series (ESSI dt x tstep) |
-| `h` | DRM node spacing (`h` from the CSV); SW4 builds the DRM grid with it unless `h=` is given on its `DRM` line |
-| `essi_h` | ESSI grid spacing, for reference only (SW4 does not read it) |
+| `h` | DRM node spacing (`h` from the CSV; with several blocks that of the block holding the box bottom); SW4 builds the DRM grid with it unless `h=` is given on its `DRM` line |
+| `essi_h` | ESSI grid spacing (with several blocks: of the top block), for reference only (SW4 does not read it) |
 | `t_start`, `t_end` | time range |
 | `grid_lon_lat`, `grid_az` | SW4 grid geolocation, copied from the ESSI file |
 | `drm_origin`, `drm_shape` | DRM box origin and size. SW4 builds its grid and its DRM shell from these alone |
 | `layers_in`, `layers_out` | layers of nodes in the file inside / outside the box (absent in older files, which hold 4 / 0) |
-| `peak_motion` | largest absolute node motion per component, for reference only |
+| `peak_motion` | largest absolute node motion per component (over all blocks), for reference only |
+| `format_version` | 2 |
+| `n_blocks` | number of blocks in the file |
+| `node_block` | block of each node (int32, N) |
+| `block_h`, `block_ztop`, `block_zbot` | per block: node spacing, z of its first row (0 for block 0), z of its last row that holds nodes |
+| `block_node_start` | first node of each block (int64, n_blocks+1); the last entry is N |
+| `block_layers_in`, `block_layers_out` | per block, the `-li` / `-lo` values (in spacings of that block) |
+| `refinement_zmax` | z of all refinement interfaces, copied from the ESSI file (may be empty) |
+
+## Blocks
+
+Block 0 is the top grid; the file holds the blocks from there down to the one that
+contains the box bottom, and leaves out blocks below it. Nodes are ordered block by
+block, block 0 first, so `node_motion_data` keeps its layout. A node of block b has
+indices I, J (0 .. Lx/h_b, Ly/h_b on the box, stored from -`lo` to +`lo` beyond
+it) and K (rows from the top row of the block, z = `block_ztop` + K h_b):
+
+- A block above the bottom block holds the side walls only, on all of its rows
+  down to its interface (K = 0 .. last row): I or J within `li` of the box
+  edge, `li` counted in that block's spacing.
+- The bottom block holds rows K = 0 .. KZ + `lo` (KZ = (`depth` - top of block) / h_b),
+  with the side-wall nodes and the bottom layers K >= KZ - `li` + 1.
+
+The row on an interface is therefore written for both blocks; every second point
+of it (the points the two blocks share) has the same x, y, z in both. A file with a
+single block has the same nodes as before, with the extra datasets above.
+
+**Continuity check.** For the shell nodes that exist in both blocks at the same
+point, the script prints the largest |fine - coarse| over the kept time samples and
+that value divided by the peak motion, for each interface. This is information
+only. SW4 enforces continuity across the interface, so a large value points to
+compression error or a problem with the file.
 
 ## Layers of nodes
 
@@ -117,7 +173,9 @@ would treat every node as a DRM node; for it, write the file with `-li 4 -lo 0`.
 While it reads the node series, the script tracks the largest absolute value per
 component (over all ESSI time steps of the nodes it extracts) and prints it. It
 then reads the compression settings of the ESSI file and reports what they mean
-for motions of that size.
+for motions of that size. The peak is over all blocks. The compression is read
+for each block: one line if all blocks agree, otherwise one per block (the
+recommendation is then for the block with the coarsest compression).
 
 `ssioutput ... zfp-accuracy=tol` is an absolute tolerance, in the units of the
 stored motion: every value is within `tol` of the original (ZFP rounds `tol`
