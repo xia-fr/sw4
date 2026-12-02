@@ -355,8 +355,7 @@ def get_essi_blocks(ssi_fname):
     blocks : list of dict
         per block: 'prefix' (HDF5 path prefix of its datasets), 'h', 'x0', 'y0', 'z0'
         (its ESSI origin), 'nx', 'ny', 'nz', 'chunks' (nt, nx, ny, nz of the HDF5
-        chunk), 'ztop' (z of its first row, 0 for block 0), [PY-25] 'has_ghost'
-        (all three ghost_c datasets present), 'ghost_chunks'.
+        chunk), 'ztop' (z of its first row, 0 for block 0).
     zref : np.ndarray
         'refinement zmax': z of all refinement interfaces of the run (may be empty).
     """
@@ -383,21 +382,9 @@ def get_essi_blocks(ssi_fname):
             if dset.shape[0] != f['vel_0 ijk layout'].shape[0]:
                 print('Error: block {} has {} time samples, block 0 has {}'.format(m, dset.shape[0], f['vel_0 ijk layout'].shape[0]))
                 exit(1)
-            # [PY-25] NEW: optional ghost row below the block (FORMATS.md 3.1): all three or none
-            gnames = ['ghost_%d ijk layout' % c for c in range(3)]
-            nhave = sum(1 for n in gnames if n in g)
-            blocks[-1]['has_ghost'] = (nhave == 3)
-            blocks[-1]['ghost_partial'] = (0 < nhave < 3)
-            if nhave == 3:
-                gd = g[gnames[0]]
-                for n in gnames:
-                    if g[n].shape != (dset.shape[0], dset.shape[1], dset.shape[2], 1):
-                        print('Error: dataset {}{} has shape {}, expected {}'.format(blocks[-1]['prefix'], n, g[n].shape, (dset.shape[0], dset.shape[1], dset.shape[2], 1)))
-                        exit(1)
-                blocks[-1]['ghost_chunks'] = tuple(int(c) for c in (gd.chunks or gd.shape))
     return blocks, zref
 
-def check_drm_config(blocks, zref, origin, xyz_len, drm_h, mpi_rank, near_coarse_rows=1):
+def check_drm_config(blocks, zref, origin, xyz_len, drm_h, mpi_rank):
     """
     [PY-21] NEW: checks of the DRM box against the blocks of the ESSI file (the
     node file is only built from nodes that lie on the grid of their block).
@@ -420,8 +407,8 @@ def check_drm_config(blocks, zref, origin, xyz_len, drm_h, mpi_rank, near_coarse
     for z in interfaces:
         if abs(Lz - z) < tol*hmin:
             fail('Error: the box bottom Lz = {:g} lies exactly on the refinement interface at z = {:g}.'.format(Lz, z),
-                 '       Move it into a grid: Lz <= {:g} (3 spacings above the interface of the grid above) or'.format(z),
-                 '       deeper than the interface by at least 4 spacings of the grid below.')
+                 '       Move it into a grid: at least 4 spacings above the interface, or deeper than the'.format(z),
+                 '       interface by at least 11 spacings of the grid below.')
     ibot = sum(1 for z in interfaces if z < Lz)
     if ibot > nb - 1:
         fail('Error: the box bottom Lz = {:g} is below the refinement interface at z = {:g}, whose grid is not in'.format(Lz, interfaces[nb-1]),
@@ -454,11 +441,21 @@ def check_drm_config(blocks, zref, origin, xyz_len, drm_h, mpi_rank, near_coarse
     if abs(q - round(q)) > tol:
         fail('Error: Lz - (top of block {}) = {:g} - {:g} is not a whole multiple of the spacing {:g} ({:g} cells).'.format(ibot, Lz, blk['ztop'], hn, q),
              '       Use Lz = {:g}.'.format(blk['ztop'] + round(q)*hn))
-    # [PY-25] CHANGED: 4 spacings became R_coarse + 3 (the rows of the near-coarse zone and 3 more)
-    need = near_coarse_rows + 3
+    # [PY-25] CHANGED: the box bottom must be at least 11 spacings of its block below the top of
+    #   that block (was 4) when that block is not the top block (FORMATS.md 3.3)
+    need = 11
     if ibot > 0 and Lz - blk['ztop'] < need*hn - tol*hn:
-        fail('Error: the box bottom Lz = {:g} is only {:g} spacings below the top of block {} (z = {:g}); at least {}'.format(Lz, (Lz - blk['ztop'])/hn, ibot, blk['ztop'], need),
-             '       spacings are needed (the {} rows of the near-coarse zone and 3 more). Use Lz >= {:g} ({} spacings of {:g}).'.format(near_coarse_rows, blk['ztop'] + need*hn, need, hn))
+        fail('Error: the box bottom Lz = {:g} is only {:g} spacings below the top of block {} (the refinement interface at z = {:g});'.format(Lz, (Lz - blk['ztop'])/hn, ibot, blk['ztop']),
+             '       at least {} spacings of {:g} are needed. Use Lz >= {:g}, or move the box bottom above that interface.'.format(need, hn, blk['ztop'] + need*hn))
+    # [PY-26] NEW: an interface of the run below the box bottom (one the DRM box does not reach) must
+    #   be at least 4 spacings of the bottom block below Lz (FORMATS.md 3.4). Skipped without 'refinement zmax'.
+    unused = sorted(float(z) for z in zref if float(z) > Lz)
+    if unused and unused[0] - Lz < 4*hn - tol*hn:
+        zi = unused[0]
+        fail('Error: the box bottom Lz = {:g} is only {:g} spacings of {:g} above the refinement interface at z = {:g}, which the'.format(Lz, (zi - Lz)/hn, hn, zi),
+             '       DRM box does not reach; at least 4 spacings are needed. Move the box bottom up (Lz <= {:g}) or to below'.format(zi - 4*hn),
+             '       that interface (then the grid below it must be in the ESSI file and Lz at least 11 of its spacings below it).')
+    # fallback for block tops that are not listed in 'refinement zmax' (inconsistent file)
     deeper = [z for z in interfaces if z > Lz]
     if deeper and deeper[0] - Lz < 3*hn - tol*hn:
         fail('Error: the box bottom Lz = {:g} is only {:g} spacings above the refinement interface at z = {:g}.'.format(Lz, (deeper[0] - Lz)/hn, deeper[0]),
@@ -599,9 +596,7 @@ def create_hdf5_csv(
         h5file.create_dataset('block_layers_in', data=[layers_in]*nblk, dtype='i4')
         h5file.create_dataset('block_layers_out', data=[layers_out]*nblk, dtype='i4')
         h5file.create_dataset('refinement_zmax', data=np.asarray(blk_meta['refinement_zmax'], dtype='f8'))
-        # [PY-25] NEW: ghost-row nodes and the widening next to interfaces (FORMATS.md 3.2)
-        h5file.create_dataset('node_ghost', data=blk_meta['node_ghost'], dtype='i1')
-        h5file.create_dataset('block_ghost_start', data=blk_meta['block_ghost_start'], dtype='i8')
+        # [PY-25] NEW: the widening next to interfaces (FORMATS.md 3.2)
         h5file.create_dataset('near_fine', data=blk_meta['near_fine'], dtype='i4')
         h5file.create_dataset('near_coarse', data=blk_meta['near_coarse'], dtype='i4')
     
@@ -683,7 +678,7 @@ def read_hdf5_by_chunk(ssi_fname, data_dict, comp, cids_dict, blocks, chk, nchk,
     next_report = 0.1
     for icid, cids_key in enumerate(cids_dict):
         ib, cids_iter = cids_key
-        dset_name = blocks[ib]['prefix'] + blocks[ib].get('field', 'vel') + '_' + str(int(comp)) + ' ijk layout'   # [PY-26] 'ghost' for ghost-row readers
+        dset_name = blocks[ib]['prefix'] + 'vel_' + str(int(comp)) + ' ijk layout'
         dset = fid[dset_name]
         chk_t = blocks[ib]['chunks'][0]
         chk_x, chk_y, chk_z = chk[ib]
@@ -950,10 +945,7 @@ def generate_acc_dis_time(ssi_fname,
     # [PY-10] NEW: spacing written to the output file. SW4 sets its DRM grid
     #   spacing from it, so it has to be the spacing the nodes were generated on.
     out_h = essi_h if drm_h is None else float(drm_h)
-    # [PY-26] blocks = the real blocks, then one reader per ghost row (blk['field'] == 'ghost');
-    #   node_block holds the reader of each node, blk_meta['node_block'] its real block
-    nreal = len(blk_meta['block_h'])
-    if mpi_rank == 0 and nreal > 1:   # [PY-21] per-block spacings are reported in convert_drm
+    if mpi_rank == 0 and len(blocks) > 1:   # [PY-21] per-block spacings are reported in convert_drm
         print('DRM node spacing h = {:g} (spacing of the block that holds the box bottom; top block: {:g}).'.format(out_h, essi_h))
     elif mpi_rank == 0:
         if abs(out_h - essi_h) > 1e-9*essi_h:
@@ -1077,8 +1069,8 @@ def generate_acc_dis_time(ssi_fname,
         # [PY-21] the domain box is the union of the blocks: they share the x, y
         #   extent, and z runs from the top of block 0 to the last stored row of the
         #   deepest block in the output. The origin added back is that of the node's block.
-        zlast = max(blk['z0'] + (blk['nz']-1)*blk['h'] for blk in blocks[:nreal])
-        nz_plot = essi_nz if nreal == 1 else (zlast - essi_z0)/essi_h + 1
+        zlast = max(blk['z0'] + (blk['nz']-1)*blk['h'] for blk in blocks)
+        nz_plot = essi_nz if nblk == 1 else (zlast - essi_z0)/essi_h + 1
         plot_coords(essi_x0, essi_y0, essi_z0, essi_h, essi_nx, essi_ny, nz_plot,
                     (user_essi_x + node_ref[:, 0])[::plot_stride], (user_essi_y + node_ref[:, 1])[::plot_stride],
                     (user_essi_z + node_ref[:, 2])[::plot_stride], save_path)
@@ -1116,7 +1108,7 @@ def generate_acc_dis_time(ssi_fname,
                 blk = blocks[b]
                 m = node_block == b
                 xl, yl, zl = (blk['nx']-1)*blk['h'], (blk['ny']-1)*blk['h'], (blk['nz']-1)*blk['h']
-                print('{} (spacing {:g}) while (in SW4 coordinates):'.format(blk.get('label', 'Block %d' % b), blk['h']))
+                print('Block {} (spacing {:g}) while (in SW4 coordinates):'.format(b, blk['h']))
                 print('\t','Min/Max ESSI x:',blk['x0'],blk['x0']+xl,'Min/Max node x:',np.min(user_essi_x[m])+blk['x0'],np.max(user_essi_x[m])+blk['x0'])
                 print('\t','Min/Max ESSI y:',blk['y0'],blk['y0']+yl,'Min/Max node y:',np.min(user_essi_y[m])+blk['y0'],np.max(user_essi_y[m])+blk['y0'])
                 print('\t','Min/Max ESSI z:',blk['z0'],blk['z0']+zl,'Min/Max node z:',np.min(user_essi_z[m])+blk['z0'],np.max(user_essi_z[m])+blk['z0'])
@@ -1309,13 +1301,12 @@ def generate_acc_dis_time(ssi_fname,
     comm.Allreduce([my_peak, MPI.DOUBLE], [all_peak, MPI.DOUBLE], op=MPI.MAX)
     if mpi_rank == 0:
         report_peak_and_zfp(ssi_fname, all_peak, layers_in, layers_out,
-                            dnames=[blk['prefix'] + 'vel_0 ijk layout' for blk in blocks[:nreal]])
+                            dnames=[blk['prefix'] + 'vel_0 ijk layout' for blk in blocks])
 
     # [PY-24] NEW: continuity of the motion across the refinement interfaces (informational)
-    if nreal > 1:
-        # [PY-25] ghost-row nodes are left out (block -1)
-        report_interface_continuity(comm, mpi_rank, np.where(blk_meta['node_ghost'] > 0, -1, blk_meta['node_block']), user_x0, user_y0, user_z0, block_h,
-                                    [blk['ztop'] for blk in blocks[:nreal]], owner,
+    if nblk > 1:
+        report_interface_continuity(comm, mpi_rank, node_block, user_x0, user_y0, user_z0, block_h,
+                                    [blk['ztop'] for blk in blocks], owner,
                                     lambda g: node_key(int(node_block[g]), coord_x[g], coord_y[g], coord_z[g]),
                                     (read_coords_vel_0, read_coords_vel_1, read_coords_vel_2), nsteps, float(np.max(all_peak)))
 
@@ -1399,7 +1390,7 @@ def convert_csv(
     print('Warning: CSV settings file not implemented yet for convert_sw4drm.py...')
     return
 
-def generate_drm_shell_nodes(xyz_len, h, layers_in=4, layers_out=0, ztop=0.0, bottom=True, near_fine=None, near_coarse=None, ghost=False):
+def generate_drm_shell_nodes(xyz_len, h, layers_in=4, layers_out=0, ztop=0.0, bottom=True, near_fine=None, near_coarse=None):
     """
     [PY-16] NEW, replaces generate_drm_planes / generate_drm_nodes.
 
@@ -1438,10 +1429,8 @@ def generate_drm_shell_nodes(xyz_len, h, layers_in=4, layers_out=0, ztop=0.0, bo
     [PY-25] NEW: near_fine = (C, R) / near_coarse = (C, R) (R already limited to the
     rows of the block): in the last R rows (near_fine, interface at the bottom) or the
     first R rows (near_coarse, interface at the top) the side-wall rule uses
-    max(layers_in, C) in place of layers_in. ghost=True appends the nodes of the ghost
-    row (K = nz+1, one spacing below the interface) with the near_fine columns.
-    Returns x, y, z, n_main, n_extra (nodes that the widening adds), n_ghost; the
-    ghost nodes are the last n_ghost entries.
+    max(layers_in, C) in place of layers_in.
+    Returns x, y, z, n_main, n_extra (nodes that the widening adds).
     """
     nx, ny, nz = (int(round(length/h)) for length in xyz_len)
     li, lo = layers_in, layers_out
@@ -1464,17 +1453,7 @@ def generate_drm_shell_nodes(xyz_len, h, layers_in=4, layers_out=0, ztop=0.0, bo
     main = base & (I >= 0) & (I <= nx) & (J >= 0) & (J <= ny) & (K <= nz) & main
     n_main = int(np.count_nonzero(main))
     n_extra = int(np.count_nonzero(shell & ~base))
-    x, y, z = I[shell]*float(h), J[shell]*float(h), ztop + K[shell]*float(h)
-    n_ghost = 0
-    if ghost:
-        Ig, Jg = np.meshgrid(np.arange(-lo, nx+lo+1), np.arange(-lo, ny+lo+1), indexing='ij')
-        cg = max(li, near_fine[0]) if near_fine is not None else li
-        gs = (Ig <= cg-1) | (Ig >= nx-cg+1) | (Jg <= cg-1) | (Jg >= ny-cg+1)
-        n_ghost = int(np.count_nonzero(gs))
-        x = np.concatenate((x, Ig[gs]*float(h)))
-        y = np.concatenate((y, Jg[gs]*float(h)))
-        z = np.concatenate((z, np.full(n_ghost, ztop + (nz+1)*float(h))))
-    return x, y, z, n_main, n_extra, n_ghost
+    return I[shell]*float(h), J[shell]*float(h), ztop + K[shell]*float(h), n_main, n_extra
 
 def convert_drm(
     csv_fname, ssi_fname, save_path, 
@@ -1482,7 +1461,7 @@ def convert_drm(
     plot_only, mpi_rank, mpi_size, verbose,
     essi_dump_interval=0,   # [PY-13]
     layers_in=4, layers_out=0,   # [PY-16]
-    near_fine=(10, 8), near_coarse=(8, 6)   # [PY-25] (columns C, rows R)
+    near_fine=(10, 8), near_coarse=(8, 8)   # [PY-25] (columns C, rows R)
 ) -> None:
     """
     Reads the DRM boundary configuration from the CSV file, and calls 
@@ -1525,7 +1504,7 @@ def convert_drm(
     #   the ESSI file are in check_drm_config: Lx, Ly and Lz - (top of the bottom
     #   block) must be whole multiples of the spacing of the bottom block.
     blocks, zref = get_essi_blocks(ssi_fname)
-    ibot, node_h = check_drm_config(blocks, zref, drm_xyz_0, drm_xyz_len, drm_h, mpi_rank, near_coarse[1])
+    ibot, node_h = check_drm_config(blocks, zref, drm_xyz_0, drm_xyz_len, drm_h, mpi_rank)
     blocks = blocks[:ibot+1]   # blocks entirely below the box bottom are left out
     
     # Generate the list of node coordinates given boundary information
@@ -1535,9 +1514,9 @@ def convert_drm(
     # [PY-16] CHANGED: the file can also hold auxiliary layers (inside beyond the
     #   4 main ones, and outside the box) for the interpolation in SW4.
     # [PY-21] CHANGED: nodes block by block, block 0 (top grid) first.
-    # [PY-25] CHANGED: near-interface widening and ghost-row nodes (FORMATS.md 3.2). The rows
-    #   of the zones are limited to the rows of the block (a note is printed).
-    parts, n_extra_b, n_ghost_b, notes, nowarn = [], [], [], [], []
+    # [PY-25] CHANGED: near-interface widening (FORMATS.md 3.2). The rows of the zones are
+    #   limited to the rows of the block (a note is printed).
+    parts, n_extra_b, notes = [], [], []
     for b, blk in enumerate(blocks):
         zbot_b = drm_xyz_len[2] if b == ibot else blocks[b+1]['ztop']
         nz_b = int(round((zbot_b - blk['ztop'])/node_h[b]))
@@ -1551,62 +1530,40 @@ def convert_drm(
             nc = (near_coarse[0], min(near_coarse[1], nrows))
             if nc[1] < near_coarse[1]:
                 notes.append('block {}: --nearcoarse rows {} limited to the {} rows of the block'.format(b, near_coarse[1], nrows))
-        gh = b < ibot and blk.get('has_ghost', False)
-        if b < ibot and not gh:
-            nowarn.append(b)
         p = generate_drm_shell_nodes([drm_xyz_len[0], drm_xyz_len[1], zbot_b - blk['ztop']],
                                      node_h[b], layers_in, layers_out, ztop=blk['ztop'], bottom=(b == ibot),
-                                     near_fine=nf, near_coarse=nc, ghost=gh)
+                                     near_fine=nf, near_coarse=nc)
         parts.append(p)
-        n_extra_b.append(p[4]); n_ghost_b.append(p[5])
+        n_extra_b.append(p[4])
     user_x = np.concatenate([p[0] for p in parts])
     user_y = np.concatenate([p[1] for p in parts])
     user_z = np.concatenate([p[2] for p in parts])
     node_block = np.concatenate([np.full(len(p[0]), b, dtype=np.int32) for b, p in enumerate(parts)])
-    node_ghost = np.concatenate([(np.arange(len(p[0])) >= len(p[0]) - p[5]).astype(np.int8) for p in parts])
     n_main = sum(p[3] for p in parts)
     n_coord = user_x.shape[0]
     block_node_start = np.concatenate(([0], np.cumsum([len(p[0]) for p in parts]))).astype(np.int64)
-    block_ghost_start = block_node_start[1:] - np.array(n_ghost_b, dtype=np.int64)
-    # the series of a ghost row come from the ghost datasets: one more reader per block that has them
-    blocks_all = list(blocks)
-    node_reader = node_block.copy()
-    for b in range(len(blocks)):
-        if n_ghost_b[b] > 0:
-            g = dict(blocks[b])
-            g.update({'field': 'ghost', 'nz': 1, 'chunks': blocks[b]['ghost_chunks'],
-                      'ztop': blocks[b+1]['ztop'] + blocks[b]['h'], 'z0': blocks[b+1]['ztop'] + blocks[b]['h'],
-                      'label': 'Ghost row of block %d' % b})
-            node_reader[(node_block == b) & (node_ghost > 0)] = len(blocks_all)
-            blocks_all.append(g)
     blk_meta = {'node_block': node_block, 'block_h': np.array(node_h), 'block_node_start': block_node_start,
                 'block_ztop': np.array([blk['ztop'] for blk in blocks]),
-                'block_zbot': np.array([float(np.max(p[2][:len(p[2]) - p[5]])) for p in parts]),
+                'block_zbot': np.array([float(np.max(p[2])) for p in parts]),
                 'refinement_zmax': zref,
-                'node_ghost': node_ghost, 'block_ghost_start': block_ghost_start,
                 'near_fine': np.array(near_fine), 'near_coarse': np.array(near_coarse)}
     
     if mpi_rank == 0:
-        for b in nowarn:
-            print('WARNING: block {} has no ghost datasets ("ghost_c ijk layout") in the ESSI file{}: no ghost-row nodes are written for it. '
-                  'SW4 will have to extrapolate that row (about 100 times less accurate in the C0 tests).'.format(
-                      b, ' (only some of the three are present)' if blocks[b].get('ghost_partial') else ''))
         for line in notes:
             print('Note:', line)
-        n_ghost = int(sum(n_ghost_b))
         print(f'Generating motions for {n_coord} nodes...')
         print('Layers of nodes: {} inside the DRM box, {} outside. {} nodes are the 4 main layers of the '
               'DRM shell, {} are auxiliary (for interpolation in SW4 only), {} of them near-interface extras '
-              '(--nearfine {},{} --nearcoarse {},{}); {} are ghost-row nodes.'.format(
-                  layers_in, layers_out, n_main, n_coord - n_ghost - n_main, sum(n_extra_b), near_fine[0], near_fine[1],
-                  near_coarse[0], near_coarse[1], n_ghost))
+              '(--nearfine {},{} --nearcoarse {},{}).'.format(
+                  layers_in, layers_out, n_main, n_coord - n_main, sum(n_extra_b), near_fine[0], near_fine[1],
+                  near_coarse[0], near_coarse[1]))
         if len(blocks) > 1 or len(zref) > 0:   # [PY-21]
             print('Box bottom z = {:g} is in block {} (spacing {:g}); nodes in {} block(s):'.format(
                 drm_xyz_len[2], ibot, node_h[ibot], len(blocks)))
             for b, blk in enumerate(blocks):
-                print('  block {}: spacing {:g}, z {:g} to {:g}, {} nodes ({} near-interface extras, {} ghost-row nodes)'.format(
+                print('  block {}: spacing {:g}, z {:g} to {:g}, {} nodes ({} near-interface extras)'.format(
                     b, node_h[b], blk_meta['block_ztop'][b], blk_meta['block_zbot'][b], block_node_start[b+1] - block_node_start[b],
-                    n_extra_b[b], n_ghost_b[b]))
+                    n_extra_b[b]))
     
     output_format = 'DRM'
     output_fname = save_path + '/' + output_format + 'NodeMotion.h5'
@@ -1621,7 +1578,7 @@ def convert_drm(
         drm_h=drm_h,   # [PY-10]
         essi_dump_interval=essi_dump_interval,   # [PY-13]
         layers_in=layers_in, layers_out=layers_out,   # [PY-16]
-        blocks=blocks_all, node_block=node_reader, blk_meta=blk_meta)   # [PY-21], [PY-26] readers incl. ghost rows
+        blocks=blocks, node_block=node_block, blk_meta=blk_meta)   # [PY-21]
     
     return
 
@@ -1669,7 +1626,7 @@ if __name__ == "__main__":
             raise argparse.ArgumentTypeError("'{}' is not C,R (two positive integers, e.g. 10,8)".format(txt))
         return tuple(v)
     parser.add_argument("--nearfine", help="C,R (default 10,8): in the R rows of a block next to the interface at its bottom (interface row included) the side wall is kept on max(layersin, C) columns", type=col_row, default=(10, 8))
-    parser.add_argument("--nearcoarse", help="C,R (default 8,6): the same for the R rows next to the interface at the block top; also sets the bottom-clearance check R+3 spacings", type=col_row, default=(8, 6))
+    parser.add_argument("--nearcoarse", help="C,R (default 8,8): the same for the R rows next to the interface at the block top", type=col_row, default=(8, 8))
     args = parser.parse_args()
     if args.layersin < 4:
         print('Error: --layersin must be >= 4 (the 4 layers of the DRM shell), got', args.layersin)

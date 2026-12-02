@@ -43,9 +43,13 @@ a message naming the value and a fix if:
   (this keeps the box on the grid of every finer block above it);
 - `depth` minus the top of the bottom block is not a whole multiple of its spacing;
 - `depth` lies on a refinement interface; or, when the bottom block is not the top
-  block, is less than R_coarse + 3 spacings of that block below its top (9 with
-  the default `--nearcoarse 8,6`); or lies less than 3 spacings above
-  the next interface below (the interfaces are those of `refinement zmax` in the file);
+  block, is less than 11 spacings of that block below its top
+  ((`depth` - top of bottom block) >= 11 h_bottom);
+- `depth` lies less than 4 spacings of the bottom block above the shallowest
+  refinement interface of the run that is deeper than `depth` (an interface listed in
+  `refinement zmax` that the DRM box does not reach): (z_interface - `depth`) >= 4 h_bottom.
+  Move the box bottom up, or to below that interface. Skipped when the file has no
+  `refinement zmax` (version-1 files);
 - a node, including the outside layers at the sides and below the bottom, lies
   outside the data stored for its block. The message says how far the `ssioutput`
   window (`xmin` ... `ymax`) or `depth` has to extend.
@@ -64,7 +68,7 @@ a message naming the value and a fix if:
 -li or --layersin: layers of nodes inside the DRM box, counted from each face, default=5 (minimum 4)
 -lo or --layersout: layers of nodes outside the DRM box, default=1
 --nearfine C,R:    next to a refinement interface at the BOTTOM of a block: keep the side wall on C columns in its last R rows, default=10,8
---nearcoarse C,R:  the same for the R first rows of a block below an interface, default=8,6
+--nearcoarse C,R:  the same for the R first rows of a block below an interface, default=8,8
 ```
 Both take two positive integers. `R` larger than the number of rows of a block is
 limited to it (a note is printed).
@@ -111,8 +115,6 @@ limited to it (a note is printed).
 | `block_node_start` | first node of each block (int64, n_blocks+1); the last entry is N |
 | `block_layers_in`, `block_layers_out` | per block, the `-li` / `-lo` values (in spacings of that block) |
 | `refinement_zmax` | z of all refinement interfaces, copied from the ESSI file (may be empty) |
-| `node_ghost` | 1 for a ghost-row node, else 0 (int8, N) |
-| `block_ghost_start` | first ghost-row node of each block (int64, n_blocks); equals `block_node_start[b+1]` if the block has none |
 | `near_fine`, `near_coarse` | the C, R values used |
 
 ## Blocks
@@ -129,6 +131,10 @@ it) and K (rows from the top row of the block, z = `block_ztop` + K h_b):
 - The bottom block holds rows K = 0 .. KZ + `lo` (KZ = (`depth` - top of block) / h_b),
   with the side-wall nodes and the bottom layers K >= KZ - `li` + 1.
 
+The row on an interface is therefore written for both blocks; every second point
+of it (the points the two blocks share) has the same x, y, z in both. A file with a
+single block has the same nodes as before, with the extra datasets above.
+
 **Next to interfaces.** In the R rows at the bottom of a block above another block
 (`--nearfine`, interface row included) and in the R first rows of a block below an
 interface (`--nearcoarse`), the side-wall rule uses max(`li`, C) in place of `li`
@@ -136,18 +142,9 @@ interface (`--nearcoarse`), the side-wall rule uses max(`li`, C) in place of `li
 than C changes nothing there. These columns lie inside the box, so they need no wider
 `ssioutput` window.
 
-**Ghost rows.** If the ESSI file has `ghost_0/1/2 ijk layout` for a block that lies
-above another block in the output, the nodes of the ghost row (one spacing of that
-block below its interface, K = number of rows of the block) are added after the
-block's regular nodes, with the `--nearfine` columns and the same outside layers;
-`node_ghost` is 1 for them. Without those datasets a warning is printed for the block
-and no ghost nodes are written. Ghost nodes are not in the continuity check or the
-count of main layers; the printed summary gives the near-interface extras and
-ghost nodes per block. `block_zbot` is the last regular row.
-
-The row on an interface is therefore written for both blocks; every second point
-of it (the points the two blocks share) has the same x, y, z in both. A file with a
-single block has the same nodes as before, with the extra datasets above.
+The printed summary gives the near-interface extras per block. The fine grid's ghost
+row below an interface is not stored in the ESSI file and no nodes are written for it;
+SW4 extrapolates that row. Ghost datasets in an ESSI file, if present, are ignored.
 
 **Continuity check.** For the shell nodes that exist in both blocks at the same
 point, the script prints the largest |fine - coarse| over the kept time samples and
