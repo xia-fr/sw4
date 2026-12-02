@@ -273,6 +273,28 @@ std::vector<hsize_t> m_DRM_srcNodes;   // file nodes this rank reads, in ascendi
 std::vector<size_t> m_DRM_wPtr;
 std::vector<int> m_DRM_wIdx;
 std::vector<float_sw4> m_DRM_wVal;
+// [SW-30] NEW: DRM across mesh refinement (node files with more than one block; in DRM.C).
+//   The run then has one grid per block of the file: grid 0 (the coarsest) is the
+//   block that holds the box bottom, grid mNumberOfGrids-1 the top block. The DRM
+//   box (m_DRM_iMin etc.) is stored on grid 0; DRMBoxOnGrid maps it to grid g.
+bool m_DRM_multi;                       // true when the file has more than one block
+int m_DRM_nBlocks;                      // number of blocks in the file (1 for older files)
+std::vector<double> m_DRM_blockH;       // node spacing of each block (block 0 = top grid)
+std::vector<double> m_DRM_blockZtop;    // z of the first row of each block
+std::vector<int> m_DRM_blockLin;        // layers of nodes inside the box, per block
+std::vector<int> m_DRM_blockLout;       // layers of nodes outside the box, per block
+int m_DRM_nearFine[2];                  // file: columns, rows of the zone above an interface
+int m_DRM_nearCoarse[2];                // file: columns, rows of the zone below an interface
+void DRMBoxOnGrid( int g, int& ia, int& ib, int& ja, int& jb );
+int  DRMBoxDist( int g, int i, int j, int k );     // distance into the box, in points of grid g
+bool DRMInData( int g, int i, int j, int k );      // does the run hold node motions here?
+bool DRMInStrip( int g, int i, int j, int k );     // are DRM forces applied here?
+void setupDRMMulti( const float_sw4* a_xyz, hsize_t a_nnodes, hid_t a_fid, std::vector<int>& a_ijk,
+                    std::vector<int>& a_grid, unsigned long long& a_nNodes );
+void DRMProlongate( vector<Sarray>& a_U );
+void DRMInterfaceGhost( vector<Sarray>& a_U, vector<Sarray>& a_Mu, vector<Sarray>& a_Lambda,
+                        vector<Sarray*>& a_AlphaVE );
+void addDRMForce( vector<Sarray>& a_F, vector<Sarray>& a_Fdrm, float_sw4 a_sign );
 // END DRM FUNCTIONS AND VARIABLES
 
 void processEvent( char* buffer, int enr );

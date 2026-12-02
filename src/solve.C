@@ -694,6 +694,8 @@ void EW::solve( vector<Source*> & a_Sources, vector<TimeSeries*> & a_TimeSeries,
 
     // Update ghost points in Up_drm
     enforceBC( Up_drm, a_Rho, a_Mu, a_Lambda, AlphaVEp_drm, t+mDt, BCForcing );
+    if ( m_DRM_multi )   // [SW-36] ghost rows of the DRM field at the refinement interfaces
+      DRMInterfaceGhost( Up_drm, a_Mu, a_Lambda, AlphaVEp_drm );
 
     // First compute inner boundary forces
     evalRHS( U_drm, a_Mu, a_Lambda, Lu_drm, AlphaVE_drm ); // compute Lu_drm
@@ -701,13 +703,7 @@ void EW::solve( vector<Source*> & a_Sources, vector<TimeSeries*> & a_TimeSeries,
 
     // Sum all forces into time stepping force array
     maskForce( F );
-    for (int ii = m_iStart[0]; ii <= m_iEnd[0]; ii++)
-    for (int jj = m_jStart[0]; jj <= m_jEnd[0]; jj++)
-    for (int kk = m_kStart[0]; kk <= m_kEnd[0]; kk++)
-    for (int cc = 1; cc <= 3; cc++) {
-      if ( point_on_DRM_boundary(ii,jj,kk,0,true) || point_on_DRM_boundary(ii,jj,kk,0,false))
-        F[0](cc,ii,jj,kk) = F[0](cc,ii,jj,kk) + F_drm[0](cc,ii,jj,kk);
-    }
+    addDRMForce( F, F_drm, 1.0 );   // [SW-36] on every grid of the run
   } // end if m_use_DRM
 
   for( int currentTimeStep = beginCycle; currentTimeStep <= mNumberOfTimeSteps[event]; currentTimeStep++)
@@ -933,13 +929,7 @@ void EW::solve( vector<Source*> & a_Sources, vector<TimeSeries*> & a_TimeSeries,
 
         // Add to other Ftt
         maskForce( F );
-        for (int ii = m_iStart[0]; ii <= m_iEnd[0]; ii++)
-        for (int jj = m_jStart[0]; jj <= m_jEnd[0]; jj++)
-        for (int kk = m_kStart[0]; kk <= m_kEnd[0]; kk++)
-        for (int cc = 1; cc <= 3; cc++) {
-          if ( point_on_DRM_boundary(ii,jj,kk,0,true) || point_on_DRM_boundary(ii,jj,kk,0,false) )
-            F[0](cc,ii,jj,kk) = F[0](cc,ii,jj,kk) - Lu_drm[0](cc,ii,jj,kk);
-        }
+        addDRMForce( F, Lu_drm, -1.0 );   // [SW-36]
         cycleSolutionArrays( Um_drm, U_drm, Up_drm, AlphaVEm_drm, AlphaVE_drm, AlphaVEp_drm);
       } // end if using drm
 
@@ -1129,6 +1119,8 @@ void EW::solve( vector<Source*> & a_Sources, vector<TimeSeries*> & a_TimeSeries,
           
         // Update ghost points in Upp_drm
         enforceBC( Up_drm, a_Rho, a_Mu, a_Lambda, AlphaVEp_drm, t+2*mDt, BCForcing );
+        if ( m_DRM_multi )   // [SW-36]
+          DRMInterfaceGhost( Up_drm, a_Mu, a_Lambda, AlphaVEp_drm );
   
         // This is the computation for 'Fp', not F technically
         evalRHS( U_drm, a_Mu, a_Lambda, Lu_drm, AlphaVE_drm ); 
@@ -1152,13 +1144,7 @@ void EW::solve( vector<Source*> & a_Sources, vector<TimeSeries*> & a_TimeSeries,
   
         // Sum all forces into time stepping force array
         maskForce( F );
-        for (int ii = m_iStart[0]; ii <= m_iEnd[0]; ii++)
-        for (int jj = m_jStart[0]; jj <= m_jEnd[0]; jj++)
-        for (int kk = m_kStart[0]; kk <= m_kEnd[0]; kk++)
-        for (int cc = 1; cc <= 3; cc++) {
-          if ( point_on_DRM_boundary(ii,jj,kk,0,true) || point_on_DRM_boundary(ii,jj,kk,0,false) )
-            F[0](cc,ii,jj,kk) = F[0](cc,ii,jj,kk) + F_drm[0](cc,ii,jj,kk);
-        }
+        addDRMForce( F, F_drm, 1.0 );   // [SW-36]
 
         // We don't cycle arrays yet because Ftt calculation in next time step
         // needs to use Up, U, and Um calculated here

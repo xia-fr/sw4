@@ -528,6 +528,8 @@ EW::EW(const string& fileName, vector<vector<Source*> > & a_GlobalSources,
   m_DRM_interp(false),
   m_DRM_layersIn(4),    // [SW-23]
   m_DRM_layersOut(0),
+  m_DRM_multi(false),   // [SW-30]
+  m_DRM_nBlocks(1),
 
   m_use_attenuation(false),
   m_number_mechanisms(0),

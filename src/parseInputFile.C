@@ -296,7 +296,7 @@ bool EW::parseInputFile( vector<vector<Source*> > & a_GlobalUniqueSources,
     }
     else if (startswith("refinement", buffer)){
       if ( m_use_DRM ){
-         cout << "Warning: refinement command ignored because DRM has only been designed to be implemented for a single grid." << endl;
+         cout << "Warning: refinement command ignored: with DRM the refinement interfaces come from the DRM file." << endl;
       } else {
       processRefinement(buffer);
       }
@@ -4973,11 +4973,10 @@ void EW::allocateCartesianSolverArrays(float_sw4 a_global_zmax)
         m_jEndIntEQL[g] = m_jEndInt[g];
         m_kStartIntEQL[g] = m_kStartInt[g];
         m_kEndIntEQL[g] = m_kEndInt[g];
-        if ( m_use_DRM ){
+        if ( m_use_DRM && !m_DRM_multi ){
           // if using DRM, we automatically limit the points to run
           // EQL on to inside the DRM domain
-          // note: if we are using DRM, there should only be one
-          //       grid by design, so we automatically use g=0 here
+          // note: one grid here (a DRM file with one block), so g=0
           if ( m_iStartIntEQL[0] < m_DRM_iMin+4 )
             m_iStartIntEQL[0] = m_DRM_iMin+4;
           if ( m_iEndIntEQL[0] > m_DRM_iMax-4 )
@@ -4990,6 +4989,22 @@ void EW::allocateCartesianSolverArrays(float_sw4 a_global_zmax)
 
           if ( m_kEndIntEQL[0] > m_DRM_kMax-4 )
             m_kEndIntEQL[0] = m_DRM_kMax-4;
+        }
+        if ( m_use_DRM && m_DRM_multi ){
+          // [SW-37] DRM with mesh refinement: the same limit on every grid, in points
+          //   of that grid. EQL must leave the material alone where the run holds
+          //   node motions: 4 layers, but 10 on a grid with a refinement interface
+          //   at its bottom and 8 on one with an interface only at its top
+          //   (see DRMInData). The larger number is used on all rows of the grid.
+          int ia, ib, ja, jb;
+          DRMBoxOnGrid( g, ia, ib, ja, jb );
+          const int inset = ( g > 0 ) ? 10 : ( ( g < mNumberOfGrids-1 ) ? 8 : 4 );
+          m_iStartIntEQL[g] = std::max( m_iStartIntEQL[g], ia+inset );
+          m_iEndIntEQL[g]   = std::min( m_iEndIntEQL[g],   ib-inset );
+          m_jStartIntEQL[g] = std::max( m_jStartIntEQL[g], ja+inset );
+          m_jEndIntEQL[g]   = std::min( m_jEndIntEQL[g],   jb-inset );
+          if ( g == 0 )
+            m_kEndIntEQL[g] = std::min( m_kEndIntEQL[g], m_DRM_kMax-4 );
         }
 
         // Set up vs bin boundaries for convergence criteria
