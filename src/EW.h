@@ -237,8 +237,42 @@ bool m_use_DRM;
 // the global min/max boundaries of drm
 float_sw4 m_DRM_xMin, m_DRM_xMax, m_DRM_yMin, m_DRM_yMax, m_DRM_zMax;
 int m_DRM_iMin, m_DRM_iMax, m_DRM_jMin, m_DRM_jMax, m_DRM_kMax;
-float_sw4 m_DRM_dt;
+float_sw4 m_DRM_dt;   // sample spacing of the DRM node motions (from the HDF5 file); NOT the solver dt [SW-10]
+float_sw4 m_DRM_tmax; // [SW-10] NEW: last time covered by the node motions = nt*m_DRM_dt
 vector<DRMSource*> m_DRMSources;
+
+// [SW-3] NEW: sliding time window for the DRM node motions (in DRM.C)
+void refreshDRMWindow( int a_kNeed );   // load the window containing global interval a_kNeed
+void closeDRMWindowFile();              // close this rank's handle on the DRM file (reopened lazily)
+int m_DRM_window;          // window length in time intervals; 0 = whole series in one window
+int m_DRM_overlap;         // extra samples fitted on each side of the window
+int m_DRM_nt;              // samples per series in node_motion_data
+int m_DRM_winStart;        // global intervals [m_DRM_winStart, m_DRM_winEnd) currently loaded
+int m_DRM_winEnd;
+std::string m_DRM_file;    // path to the DRM HDF5 file
+hid_t m_DRM_fid;           // per-rank, read-only handle; -1 when closed
+hid_t m_DRM_dset;          // node_motion_data dataset; -1 when closed
+std::vector<hsize_t> m_DRM_myNodes;  // file node index of each owned node; sources 3*k..3*k+2 belong to node k
+
+// [SW-14] NEW: spatial interpolation of the node motions, used when the grid
+//   spacing given on the DRM line (h=) differs from the node spacing of the file
+void setupDRMInterp( const float_sw4* a_xyz, hsize_t a_nnodes,
+                     std::vector<int>& a_ijk, unsigned long long& a_nShell );
+float_sw4 m_DRM_h;         // grid spacing from 'DRM h=' (0 = not given: use the spacing of the file)
+float_sw4 m_DRM_hFile;     // node spacing of the DRM file (its 'h' dataset)
+bool m_DRM_interp;         // true when the two differ: node motions are interpolated in space
+float_sw4 m_DRM_shape[3];  // size of the DRM box (x, y, depth), from the file
+// [SW-23] NEW: layers of nodes in the file. The DRM shell of the run is always 4 layers
+//   inside the box; a file may hold more layers inside and some outside, which only
+//   serve the interpolation. Files without these datasets have 4 inside, 0 outside.
+int m_DRM_layersIn;        // layers of file nodes inside the box, counted from each face (>= 4)
+int m_DRM_layersOut;       // layers of file nodes outside the box (>= 0)
+// Interpolation table of this rank. Owned node n (sources 3*n..3*n+2) is the weighted sum
+//   sum_{q = m_DRM_wPtr[n]}^{m_DRM_wPtr[n+1]-1}  m_DRM_wVal[q] * (file node m_DRM_srcNodes[m_DRM_wIdx[q]])
+std::vector<hsize_t> m_DRM_srcNodes;   // file nodes this rank reads, in ascending order
+std::vector<size_t> m_DRM_wPtr;
+std::vector<int> m_DRM_wIdx;
+std::vector<float_sw4> m_DRM_wVal;
 // END DRM FUNCTIONS AND VARIABLES
 
 void processEvent( char* buffer, int enr );

@@ -513,6 +513,21 @@ EW::EW(const string& fileName, vector<vector<Source*> > & a_GlobalSources,
   m_DRM_jMin(-999),
   m_DRM_jMax(-999),
   m_DRM_kMax(-999),
+  m_DRM_tmax(0.0),   // [SW-10] 0 = unknown; set in readDRMHDF5_data
+  // [SW-3] sliding-window defaults (window/overlap can be set on the DRM line)
+  m_DRM_window(512),
+  m_DRM_overlap(16),
+  m_DRM_nt(0),
+  m_DRM_winStart(0),
+  m_DRM_winEnd(0),
+  m_DRM_fid(-1),
+  m_DRM_dset(-1),
+  // [SW-14] spatial interpolation of the node motions (off unless 'DRM h=' differs from the file)
+  m_DRM_h(0.0),
+  m_DRM_hFile(0.0),
+  m_DRM_interp(false),
+  m_DRM_layersIn(4),    // [SW-23]
+  m_DRM_layersOut(0),
 
   m_use_attenuation(false),
   m_number_mechanisms(0),
