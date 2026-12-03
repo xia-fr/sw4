@@ -4545,13 +4545,15 @@ void EW::allocateCartesianSolverArrays(float_sw4 a_global_zmax)
   mEmax.resize(mNumberOfGrids);
   U_EQL.resize(mNumberOfGrids);
   m_min_dist_to_srcs.resize(mNumberOfGrids);
-  if (m_use_EQL && m_srctype_EQL > 0)
+  if (m_use_EQL)
   { 
-    for (int g=0; g<mNumberOfGrids; g++)
-    {    
-      U_EQL[g] = new Sarray[m_srctype_EQL];
-      mMuOrig_EQL[g] = new Sarray[2];
-    }
+      for (int g=0; g<mNumberOfGrids; g++){
+         mMuOrig_EQL[g] = new Sarray[2];
+         // Only need to track displacement if srctype not displ
+         if (m_srctype_EQL > 0){  
+            U_EQL[g] = new Sarray[m_srctype_EQL];
+         }
+     }
   }
   m_iStartIntEQL.resize(mNumberOfGrids);
   m_iEndIntEQL.resize(mNumberOfGrids);
@@ -4939,9 +4941,9 @@ void EW::allocateCartesianSolverArrays(float_sw4 a_global_zmax)
 
       // equivalent linear variables
       if (m_use_EQL)
-      {
+      { 
         for (int a=0; a<2; a++)
-         mMuOrig_EQL[g][a].define(ifirst,ilast,jfirst,jlast,kfirst,klast);
+          mMuOrig_EQL[g][a].define(ifirst,ilast,jfirst,jlast,kfirst,klast);
         mEmax[g].define(ifirst,ilast,jfirst,jlast,kfirst,klast);
         mQsOrig_EQL[g].define(ifirst,ilast,jfirst,jlast,kfirst,klast);
 
