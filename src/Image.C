@@ -1341,7 +1341,15 @@ void Image::writeImagePlane_2(int cycle, std::string &path, float_sw4 t )
       dims = total_elem;
       dset_space = H5Screate_simple(1, &dims, NULL);
       /* cout << "Rank " << mEW->getRank() << " creating patches array with length " << dims << endl; */
-      dset = H5Dcreate(h5_fid, "patches", dtype, dset_space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+      // Reserve the space of the data in the file now (early allocation, no fill values).
+      // The writers each open the file by themselves afterwards and write their own
+      // part; with the HDF5 default the space is only reserved at the first write,
+      // and writers that open the file at the same time then disagree on where the
+      // file ends ("addr overflow" in H5FD_write).
+      hid_t dcpl = H5Pcreate(H5P_DATASET_CREATE);
+      H5Pset_alloc_time(dcpl, H5D_ALLOC_TIME_EARLY);
+      H5Pset_fill_time(dcpl, H5D_FILL_TIME_NEVER);
+      dset = H5Dcreate(h5_fid, "patches", dtype, dset_space, H5P_DEFAULT, dcpl, H5P_DEFAULT);
       if( dset < 0 )
 	 cout << "ERROR: Image::writeImagePlane_2 could not create HDF5 patches dataset" << endl;
       H5Sclose(dset_space);
@@ -1363,7 +1371,7 @@ void Image::writeImagePlane_2(int cycle, std::string &path, float_sw4 t )
            dset_space = H5Screate_simple(1, &dims, NULL);
            /* cout << "Rank " << mEW->getRank() << " creating grid array with length " << dims << endl; */
            sprintf(grid_name, "grid%d", g);
-           dset = H5Dcreate(h5_fid, grid_name, dtype, dset_space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+           dset = H5Dcreate(h5_fid, grid_name, dtype, dset_space, H5P_DEFAULT, dcpl, H5P_DEFAULT);
            if( dset < 0 )
               cout << "ERROR: Image::writeImagePlane_2 could not create HDF5 grid dataset" << endl;
            H5Sclose(dset_space);
@@ -1371,6 +1379,7 @@ void Image::writeImagePlane_2(int cycle, std::string &path, float_sw4 t )
         }
       }
 
+      H5Pclose(dcpl);
       delete [] grid_size;
       delete [] zmin;
       delete [] ni;
