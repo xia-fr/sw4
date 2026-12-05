@@ -8314,16 +8314,17 @@ void EW::compute_minvsoverh( float_sw4& minvsoh )
 // treat all grids the same, i.e. ignore the effects of variations in the curvilinear grid size
    for( int g= 0 ; g < mNumberOfGrids ; g++ )
    {
-      float_sw4* mu  = mMu[g].c_ptr();
-      float_sw4* rho = mRho[g].c_ptr();
-      size_t npts = mMu[g].npts();
-      float_sw4 minvs = mu[0]/rho[0];
+      // interior points only: no ghost points, no parallel padding
+      float_sw4 minvs = 1.e38;
 #pragma omp parallel for reduction(min:minvs)
-      for( int i=0 ; i < npts ; i++ )
-      {
-	 if( mu[i] < minvs*rho[i] )
-	    minvs = mu[i]/rho[i];
-      }
+      for( int k=m_kStartInt[g] ; k <= m_kEndInt[g] ; k++ )
+	 for( int j=m_jStartInt[g] ; j <= m_jEndInt[g] ; j++ )
+	    for( int i=m_iStartInt[g] ; i <= m_iEndInt[g] ; i++ )
+	    {
+	       float_sw4 vs2 = mMu[g](i,j,k)/mRho[g](i,j,k);
+	       if( vs2 < minvs )
+		  minvs = vs2;
+	    }
       minvs = sqrt(minvs);
       minvsohloc = minvs/mGridSize[g];
 // get the global min for this grid
