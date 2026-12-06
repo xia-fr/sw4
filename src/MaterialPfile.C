@@ -65,7 +65,21 @@ MaterialPfile::MaterialPfile( EW * a_ew,
    m_rhomin(rhomin),
    m_coords_geographic(coords_geographic)
 {
+   // [SW-24] NEW: a Cartesian pfile is in the coordinates of the run it was made for.
+   //   A DRM run has its own origin, so shift by the origin DRM computed. Geographic
+   //   pfiles are located through lat/lon and are not shifted.
+   m_xoff = 0;
+   m_yoff = 0;
+   if( !m_coords_geographic && mEW->usingDRM() )
+   {
+      m_xoff = mEW->m_DRM_xOffset;
+      m_yoff = mEW->m_DRM_yOffset;
+   }
+
    read_pfile();
+
+   if( !m_coords_geographic && mEW->usingDRM() && mEW->proc_zero() )
+      printf("pfile (cartesian) in a DRM run: reading it at x + %.8g, y + %.8g\n", m_xoff, m_yoff);
 
    mCoversAllPoints = false;
    if( m_coords_geographic )
@@ -82,6 +96,11 @@ MaterialPfile::MaterialPfile( EW * a_ew,
    }
    float_sw4 bbox[6];
    mEW->getGlobalBoundingBox( bbox );
+   // [SW-24] compare in the pfile's coordinates (offsets are 0 for geographic pfiles)
+   bbox[0] += m_xoff;
+   bbox[1] += m_xoff;
+   bbox[2] += m_yoff;
+   bbox[3] += m_yoff;
 
    if (m_xmin > bbox[0] || m_ymin > bbox[2] || m_depthmin > bbox[4] ||
        m_xmax < bbox[1] || m_ymax < bbox[3] || m_depthmax < bbox[5])
@@ -200,7 +219,11 @@ void MaterialPfile::set_material_properties( std::vector<Sarray> & rho,
 		float_sw4 depth;
 		mEW->getDepth(x,y,z,depth);
 
-		if( inside_cart( x, y, depth )  )
+		// [SW-24] position in the pfile's coordinates (same as x, y unless DRM is used)
+		float_sw4 xp = x + m_xoff;
+		float_sw4 yp = y + m_yoff;
+
+		if( inside_cart( xp, yp, depth )  )
 		{
 		   //---------------------------------------------------------
 		   // Query the location...
@@ -208,7 +231,7 @@ void MaterialPfile::set_material_properties( std::vector<Sarray> & rho,
 // tmp
 //		  bool debug = (i==15 && j==15 && k==1);
 		   float_sw4 vp,vs,density,qup,qus;
-		  sample_cart( x, y, depth, vp, vs, density, qup, qus, false );
+		  sample_cart( xp, yp, depth, vp, vs, density, qup, qus, false );
 
 		   rho[g](i,j,k) = density;
 		   cp[g](i,j,k) = vp;
@@ -323,13 +346,16 @@ void MaterialPfile::set_material_properties( std::vector<Sarray> & rho,
                     float_sw4 y = mEW->mY[g](i,j,k);
                     float_sw4 z = mEW->mZ[g](i,j,k);
                     float_sw4 depth = z - mEW->mZ[gTop](i,j,1);
-                    if( inside_cart( x, y, depth )  ) 
+                    // [SW-24] position in the pfile's coordinates
+                    float_sw4 xp = x + m_xoff;
+                    float_sw4 yp = y + m_yoff;
+                    if( inside_cart( xp, yp, depth )  ) 
                     {
                        //---------------------------------------------------------
                        // Query the location...
                        //---------------------------------------------------------
                        float_sw4 vp,vs,density,qup,qus;
-                       sample_cart( x, y, depth, vp, vs, density, qup, qus, false );
+                       sample_cart( xp, yp, depth, vp, vs, density, qup, qus, false );
                        rho[g](i,j,k) = density;
                        cp[g](i,j,k) = vp;
                        cs[g](i,j,k) = vs;

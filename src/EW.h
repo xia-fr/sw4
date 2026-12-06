@@ -233,6 +233,11 @@ void debugPrinter_drm( Sarray & a_Var );
 
 // Variables
 bool m_use_DRM;
+// [SW-24] NEW: origin of this DRM run's grid in the coordinates of the original (base)
+//   run: (x0 - 6h - W, y0 - 6h - W), set by processDRM. Both are 0 when DRM is not used.
+//   Material given in base-run Cartesian coordinates (pfile style=cartesian) is read
+//   at (x + m_DRM_xOffset, y + m_DRM_yOffset).
+float_sw4 m_DRM_xOffset, m_DRM_yOffset;
 // these min and max values are the same on each processor and represent
 // the global min/max boundaries of drm
 float_sw4 m_DRM_xMin, m_DRM_xMax, m_DRM_yMin, m_DRM_yMax, m_DRM_zMax;

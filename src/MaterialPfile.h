@@ -108,5 +108,9 @@ class MaterialPfile : public MaterialData
    double m_latmin, m_latmax, m_lonmin, m_lonmax;
    float_sw4 m_xmin, m_xmax, m_ymin, m_ymax, m_depthmin, m_depthmax;
    bool m_coords_geographic;
+// [SW-24] NEW: added to the grid's x and y before a Cartesian pfile is queried.
+//   (0, 0) except in a DRM run, where it is the origin of the DRM run's grid in the
+//   coordinates of the original run, so the original pfile can be read unchanged.
+   float_sw4 m_xoff, m_yoff;
 };
 #endif

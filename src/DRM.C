@@ -212,6 +212,17 @@ void EW::processDRM(char* buffer)
       m_ppadding = 3;
     }
 
+    // [SW-24] NEW: origin of this run's grid in the coordinates of the original run.
+    //   The DRM box origin (x0, y0) sits 6h + (supergrid width) inside this run's grid
+    //   (see m_DRM_xMin, m_DRM_yMin), so this run's (0, 0) is at (x0-6h-W, y0-6h-W) of
+    //   the original run. Kept for material that is given in the original run's
+    //   Cartesian coordinates (MaterialPfile, style=cartesian).
+    m_DRM_xOffset = x0 - 6*h - m_supergrid_width;
+    m_DRM_yOffset = y0 - 6*h - m_supergrid_width;
+    if (proc_zero())
+      printf("> DRM grid origin in the original run's coordinates: x = %.8g, y = %.8g\n",
+             m_DRM_xOffset, m_DRM_yOffset);
+
     // Compute the correct latitude and longitude of the DRM simulation origin based on
     // the lat/lon of the original SW4 simulation origin,the location of the DRM boundary origin,
     // and the size of the supergrid
@@ -243,8 +254,8 @@ void EW::processDRM(char* buffer)
       //    and set the computed values to mLonOrigin and mLatOrigin.
       //    - The origin of the DRM simulation grid origin is: (x0-6h-(Nsg-1)h, y0-6h-(Nsg-1)h, 0)
       float_sw4 x0_drm, y0_drm;
-      x0_drm = x0 - 6*h - m_supergrid_width;
-      y0_drm = y0 - 6*h - m_supergrid_width;
+      x0_drm = m_DRM_xOffset;   // [SW-24] same values as before, now computed once above
+      y0_drm = m_DRM_yOffset;
       if ( x0_drm < 0.0 || y0_drm < 0.0){
         cerr << "Warning: x0_drm=" << x0_drm << ", y0_drm=" << y0_drm << endl;
         MPI_Abort( MPI_COMM_WORLD, 1 );
