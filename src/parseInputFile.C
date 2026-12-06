@@ -261,6 +261,15 @@ bool EW::parseInputFile( vector<vector<Source*> > & a_GlobalUniqueSources,
   inputFile.seekg(0, ios::beg); // reset file pointer to the beginning of the input file
 
   // DRM command has to be processed after supergrid, but before grid
+  // [SW-25] DRM usebaseframe=true: positions typed as x/y on the following commands are
+  //   then given in the coordinates of the original (base) run and are converted to this
+  //   run's coordinates as each line is read (EW::drmX, EW::drmY):
+  //     block, ablock (x1 x2 y1 y2), image, imagehdf5 (x y), rec, observation (x y),
+  //     source (x y), ssioutput (xmin xmax ymin ymax).
+  //   NOT converted: z and depth, lat/lon positions, and positions that are read from
+  //   files (rechdf5 station lists, rupture and rupturehdf5 files, ...). The Cartesian
+  //   pfile is always read in base-run coordinates in a DRM run ([SW-24]), with or
+  //   without usebaseframe.
   while (!inputFile.eof())
   {
     inputFile.getline(buffer, 256);
@@ -3982,28 +3991,28 @@ void EW::processESSI3D( char* buffer )
       else if (startswith("xmin=", token))
       {
           token += 5; // skip xmin=
-          coordValue = atof(token);
+          coordValue = drmX(atof(token), "ssioutput", "xmin");   // [SW-25]
           coordBox[0] = min(m_global_xmax, coordValue);
           coordBox[0] = max(zero, coordBox[0]);
       }
       else if (startswith("xmax=", token))
       {
           token += 5; // skip xmax=
-          coordValue = atof(token);
+          coordValue = drmX(atof(token), "ssioutput", "xmax");   // [SW-25]
           coordBox[1] = min(m_global_xmax, coordValue);
           coordBox[1] = max(zero, coordBox[1]);
       }
       else if (startswith("ymin=", token))
       {
           token += 5; // skip ymin=
-          coordValue = atof(token);
+          coordValue = drmY(atof(token), "ssioutput", "ymin");   // [SW-25]
           coordBox[2] = min(m_global_ymax, coordValue);
           coordBox[2] = max(zero, coordBox[2]);
       }
       else if (startswith("ymax=", token))
       {
           token += 5; // skip ymax=
-          coordValue = atof(token);
+          coordValue = drmY(atof(token), "ssioutput", "ymax");   // [SW-25]
           coordBox[3] = min(m_global_ymax, coordValue);
           coordBox[3] = max(zero, coordBox[3]);
       }
@@ -5341,6 +5350,7 @@ void EW::processImage(char* buffer, bool use_hdf5)
    Image::ImageMode mode=Image::RHO;
    float_sw4 time=0.0, timeInterval=0.0;
    bool timingSet = false;
+   bool drmSkip = false;   // [SW-25] plane outside a DRM run that reads base-run coordinates
    string filePrefix="image";
 
    // -----------------------------------------------------
@@ -5512,8 +5522,10 @@ void EW::processImage(char* buffer, bool use_hdf5)
       }
       coordWasSet=true;
       locationType=Image::X;
-      coordValue = atof(token);
-      if ( coordValue < 0.0 || coordValue > m_global_xmax )
+      coordValue = drmX(atof(token), "image", "x");   // [SW-25]
+      if ( drmBaseFrame() && ( coordValue < 0.0 || coordValue > m_global_xmax ) )
+         drmSkip = true;   // [SW-25] skipped with a warning once the line is parsed
+      else if ( coordValue < 0.0 || coordValue > m_global_xmax )
       {
 	cerr << "Processing image command: " << "x value must be within the computational domain 0<=x<=" 
 	     << m_global_xmax << ", not x=: " << coordValue << endl;
@@ -5532,8 +5544,10 @@ void EW::processImage(char* buffer, bool use_hdf5)
       }
       coordWasSet=true;
       locationType=Image::Y;
-      coordValue = atof(token);
-      if ( coordValue < 0.0 || coordValue > m_global_ymax )
+      coordValue = drmY(atof(token), "image", "y");   // [SW-25]
+      if ( drmBaseFrame() && ( coordValue < 0.0 || coordValue > m_global_ymax ) )
+         drmSkip = true;   // [SW-25] skipped with a warning once the line is parsed
+      else if ( coordValue < 0.0 || coordValue > m_global_ymax )
       {
 	cerr << "Processing image command: " << "y value must be within the computational domain 0<=y<=" 
 	     << m_global_ymax << ", not y= " << coordValue << endl;
@@ -5566,6 +5580,20 @@ void EW::processImage(char* buffer, bool use_hdf5)
     token = strtok(NULL, " \t");
   }
   
+  // [SW-25] NEW: with DRM usebaseframe=true a plane outside this run is skipped with a
+  //   warning (like a station given by lat/lon), so that the image lines of the base
+  //   run's input can be reused unchanged. Without usebaseframe it is still an error.
+  if ( drmSkip )
+  {
+     if ( proc_zero() )
+        cout << "WARNING: image plane " << ( locationType == Image::X ? "x=" : "y=" ) << coordValue
+             << drmBaseNote( coordValue, locationType == Image::X )
+             << " is outside this DRM run (0 to "
+             << ( locationType == Image::X ? m_global_xmax : m_global_ymax )
+             << "); image '" << filePrefix << "' will not be created" << endl;
+     return;
+  }
+
   if ( !timingSet )
   {
     cerr << "Processing image command: " << "at least one timing mechanism must be set: cycle, time, cycleInterval or timeInterval" << endl;
@@ -5712,14 +5740,14 @@ void EW::processSource(char* buffer, vector<vector<Source*> > & a_GlobalUniqueSo
        {
          CHECK_INPUT(!geoCoordSet, err << cartAndGeoErr);
          token += 2; // skip x=
-         x = atof(token);
+         x = drmX(atof(token), "source", "x");   // [SW-25]
          cartCoordSet = true; 
       }
       else if (startswith("y=", token))
       {
          CHECK_INPUT(!geoCoordSet, err << cartAndGeoErr);
          token += 2; // skip y=
-         y = atof(token);
+         y = drmY(atof(token), "source", "y");   // [SW-25]
          cartCoordSet = true;
       }
       else if (startswith("z=", token))
@@ -6879,25 +6907,25 @@ void EW::processMaterialBlock( char* buffer, int & blockCount )
       else if (startswith("x1=", token))
       {
          token += 3; // skip x1=
-         x1 = atof(token);
+         x1 = drmX(atof(token), "block", "x1");   // [SW-25]
          x1set = true;
       }
       else if (startswith("x2=", token))
       {
          token += 3; // skip x2=
-         x2 = atof(token);
+         x2 = drmX(atof(token), "block", "x2");   // [SW-25]
          x2set = true;
       }
       else if (startswith("y1=", token))
       {
          token += 3; // skip y1=
-         y1 = atof(token);
+         y1 = drmY(atof(token), "block", "y1");   // [SW-25]
          y1set = true;
       }
       else if (startswith("y2=", token))
       {
          token += 3; // skip y2=
-         y2 = atof(token);
+         y2 = drmY(atof(token), "block", "y2");   // [SW-25]
          y2set = true;
       }
       else if (startswith("z1=", token))
@@ -6934,7 +6962,7 @@ void EW::processMaterialBlock( char* buffer, int & blockCount )
      // 	     << x1 << " < " << 0.);
      CHECK_INPUT(x1 <= m_global_xmax,
 	     err << "x1 is greater than the maximum x, " 
-	     << x1 << " > " << m_global_xmax);
+	     << x1 << " > " << m_global_xmax << drmBaseNote(x1, true));
   }
   else
     x1 = -m_global_xmax; //x1 = 0.;
@@ -6943,7 +6971,7 @@ void EW::processMaterialBlock( char* buffer, int & blockCount )
   {
      CHECK_INPUT(x2 >= 0.,
              err << "x2 is less than the minimum x, " 
-             << x2 << " < " << 0.);
+             << x2 << " < " << 0. << drmBaseNote(x2, true));
      // CHECK_INPUT(x2 <= m_global_xmax,
      //         err << "x2 is greater than the maximum x, " 
      //         << x2 << " > " << m_global_xmax);
@@ -6962,7 +6990,7 @@ void EW::processMaterialBlock( char* buffer, int & blockCount )
      // 	     err << "y1 is less than the minimum y, " << y1 << " < " << 0.);
 
      CHECK_INPUT(y1 <= m_global_ymax,
-		  err << "y1 is greater than the maximum y, " << y1 << " > " << m_global_ymax);
+		  err << "y1 is greater than the maximum y, " << y1 << " > " << m_global_ymax << drmBaseNote(y1, false));
   }
   else
     y1 = -m_global_ymax;//y1 = 0.;
@@ -6970,7 +6998,7 @@ void EW::processMaterialBlock( char* buffer, int & blockCount )
   if (y2set)
   {
      CHECK_INPUT(y2 >= 0.,
-	     err << "y2 is less than the minimum y, " << y2 << " < " << 0.);
+	     err << "y2 is less than the minimum y, " << y2 << " < " << 0. << drmBaseNote(y2, false));
   }
   else
     y2 = 2.*m_global_ymax;//y2 = m_global_ymax;
@@ -7272,25 +7300,25 @@ void EW::processAnisotropicMaterialBlock( char* buffer,  int & blockCount )
       else if (startswith("x1=", token))
       {
          token += 3; // skip x1=
-         x1 = atof(token);
+         x1 = drmX(atof(token), "ablock", "x1");   // [SW-25]
 	 x1set = true;
       }
       else if (startswith("x2=", token))
       {
          token += 3; // skip x2=
-         x2 = atof(token);
+         x2 = drmX(atof(token), "ablock", "x2");   // [SW-25]
 	 x2set = true;
       }
       else if (startswith("y1=", token))
       {
          token += 3; // skip y1=
-         y1 = atof(token);
+         y1 = drmY(atof(token), "ablock", "y1");   // [SW-25]
 	 y1set = true;
       }
       else if (startswith("y2=", token))
       {
          token += 3; // skip y2=
-         y2 = atof(token);
+         y2 = drmY(atof(token), "ablock", "y2");   // [SW-25]
 	 y2set = true;
       }
       else if (startswith("z1=", token))
@@ -7331,7 +7359,7 @@ void EW::processAnisotropicMaterialBlock( char* buffer,  int & blockCount )
      // 	     << x1 << " < " << 0.);
       CHECK_INPUT(x1 <= m_global_xmax,
 		  err << "x1 is greater than the maximum x, " 
-		  << x1 << " > " << m_global_xmax);
+		  << x1 << " > " << m_global_xmax << drmBaseNote(x1, true));
    }
    else
       x1 = -m_global_xmax; //x1 = 0.;
@@ -7340,7 +7368,7 @@ void EW::processAnisotropicMaterialBlock( char* buffer,  int & blockCount )
    {
       CHECK_INPUT(x2 >= 0.,
              err << "x2 is less than the minimum x, " 
-             << x2 << " < " << 0.);
+             << x2 << " < " << 0. << drmBaseNote(x2, true));
      // CHECK_INPUT(x2 <= m_global_xmax,
      //         err << "x2 is greater than the maximum x, " 
      //         << x2 << " > " << m_global_xmax);
@@ -7359,7 +7387,7 @@ void EW::processAnisotropicMaterialBlock( char* buffer,  int & blockCount )
      // 	     err << "y1 is less than the minimum y, " << y1 << " < " << 0.);
 
       CHECK_INPUT(y1 <= m_global_ymax,
-		  err << "y1 is greater than the maximum y, " << y1 << " > " << m_global_ymax);
+		  err << "y1 is greater than the maximum y, " << y1 << " > " << m_global_ymax << drmBaseNote(y1, false));
    }
    else
       y1 = -m_global_ymax;//y1 = 0.;
@@ -7367,7 +7395,7 @@ void EW::processAnisotropicMaterialBlock( char* buffer,  int & blockCount )
    if (y2set)
    {
       CHECK_INPUT(y2 >= 0.,
-	     err << "y2 is less than the minimum y, " << y2 << " < " << 0.);
+	     err << "y2 is less than the minimum y, " << y2 << " < " << 0. << drmBaseNote(y2, false));
    }
    else
       y2 = 2.*m_global_ymax;//y2 = m_global_ymax;
@@ -7580,10 +7608,11 @@ void EW::processReceiver(char* buffer, vector<vector<TimeSeries*> > & a_GlobalTi
                 err << "receiver command: Cannot set both a geographical (lat, lon) and a cartesian (x,y) coordinate");
         token += 2; // skip x=
         cartCoordSet = true;
-        x = atof(token);
-        CHECK_INPUT(x >= 0.0,
+        x = drmX(atof(token), "rec", "x");   // [SW-25]
+        // [SW-25] in the base frame a station outside this run is skipped with the warning below
+        CHECK_INPUT(drmBaseFrame() || x >= 0.0,
 		    "receiver command: x must be greater than or equal to 0, not " << x);
-        CHECK_INPUT(x <= m_global_xmax,
+        CHECK_INPUT(drmBaseFrame() || x <= m_global_xmax,
 		    "receiver command: x must be less than or equal to xmax, not " << x);
      }
      else if (startswith("y=", token))
@@ -7592,10 +7621,11 @@ void EW::processReceiver(char* buffer, vector<vector<TimeSeries*> > & a_GlobalTi
                 err << "receiver command: Cannot set both a geographical (lat, lon) and a cartesian (x,y) coordinate");
         token += 2; // skip y=
         cartCoordSet = true;
-        y = atof(token);
-        CHECK_INPUT(y >= 0.0,
+        y = drmY(atof(token), "rec", "y");   // [SW-25]
+        // [SW-25] in the base frame a station outside this run is skipped with the warning below
+        CHECK_INPUT(drmBaseFrame() || y >= 0.0,
                 "receiver command: y must be greater than or equal to 0, not " << y);
-        CHECK_INPUT(y <= m_global_ymax,
+        CHECK_INPUT(drmBaseFrame() || y <= m_global_ymax,
 		    "receiver command: y must be less than or equal to ymax, not " << y);
      }
      else if (startswith("lat=", token))
@@ -7820,6 +7850,8 @@ void EW::processReceiver(char* buffer, vector<vector<TimeSeries*> > & a_GlobalTi
       else
       {
 	receivererr << " @ x=" << x << " y=" << y << " z=" << z << endl << endl;
+	if ( drmBaseFrame() )   // [SW-25]
+	   receivererr << " (base-run x=" << x + m_DRM_xOffset << " y=" << y + m_DRM_yOffset << ")" << endl << endl;
       }
       
       receivererr << "***************************************************" << endl;
@@ -8090,10 +8122,11 @@ void EW::processObservation( char* buffer, vector<vector<TimeSeries*> > & a_Glob
                 err << "observation command: Cannot set both a geographical (lat, lon) and a cartesian (x,y) coordinate");
         token += 2; // skip x=
         cartCoordSet = true;
-        x = atof(token);
-        CHECK_INPUT(x >= 0.0,
+        x = drmX(atof(token), "observation", "x");   // [SW-25]
+        // [SW-25] in the base frame a station outside this run is skipped with the warning below
+        CHECK_INPUT(drmBaseFrame() || x >= 0.0,
 		    "observation command: x must be greater than or equal to 0, not " << x);
-        CHECK_INPUT(x <= m_global_xmax,
+        CHECK_INPUT(drmBaseFrame() || x <= m_global_xmax,
 		    "observation command: x must be less than or equal to xmax, not " << x);
      }
      else if (startswith("y=", token))
@@ -8102,10 +8135,11 @@ void EW::processObservation( char* buffer, vector<vector<TimeSeries*> > & a_Glob
                 err << "observation command: Cannot set both a geographical (lat, lon) and a cartesian (x,y) coordinate");
         token += 2; // skip y=
         cartCoordSet = true;
-        y = atof(token);
-        CHECK_INPUT(y >= 0.0,
+        y = drmY(atof(token), "observation", "y");   // [SW-25]
+        // [SW-25] in the base frame a station outside this run is skipped with the warning below
+        CHECK_INPUT(drmBaseFrame() || y >= 0.0,
                 "observation command: y must be greater than or equal to 0, not " << y);
-        CHECK_INPUT(y <= m_global_ymax,
+        CHECK_INPUT(drmBaseFrame() || y <= m_global_ymax,
 		    "observation command: y must be less than or equal to ymax, not " << y);
      }
      else if (startswith("lat=", token))
@@ -8373,6 +8407,8 @@ void EW::processObservation( char* buffer, vector<vector<TimeSeries*> > & a_Glob
            else
            {
               observationerr << " @ x=" << x << " y=" << y << " z=" << z << endl << endl;
+              if ( drmBaseFrame() )   // [SW-25]
+                 observationerr << " (base-run x=" << x + m_DRM_xOffset << " y=" << y + m_DRM_yOffset << ")" << endl << endl;
            }
       
            observationerr << "***************************************************" << endl;

@@ -238,6 +238,18 @@ bool m_use_DRM;
 //   Material given in base-run Cartesian coordinates (pfile style=cartesian) is read
 //   at (x + m_DRM_xOffset, y + m_DRM_yOffset).
 float_sw4 m_DRM_xOffset, m_DRM_yOffset;
+// [SW-25] NEW: DRM usebaseframe=true|false (default false). When true, Cartesian x and y
+//   on the input commands listed at the DRM pass in parseInputFile.C are given in the
+//   coordinates of the original (base) run. drmX/drmY convert one value as it is read;
+//   they return it untouched when DRM is off or usebaseframe is false.
+bool m_DRM_useBaseFrame;
+bool drmBaseFrame() const { return m_use_DRM && m_DRM_useBaseFrame; }
+float_sw4 drmX( float_sw4 x, const char* cmd, const char* opt )
+   { return drmBaseFrame() ? drmToRunFrame( x, true, cmd, opt ) : x; }
+float_sw4 drmY( float_sw4 y, const char* cmd, const char* opt )
+   { return drmBaseFrame() ? drmToRunFrame( y, false, cmd, opt ) : y; }
+float_sw4 drmToRunFrame( float_sw4 v, bool isX, const char* cmd, const char* opt );
+std::string drmBaseNote( float_sw4 vRun, bool isX );
 // these min and max values are the same on each processor and represent
 // the global min/max boundaries of drm
 float_sw4 m_DRM_xMin, m_DRM_xMax, m_DRM_yMin, m_DRM_yMax, m_DRM_zMax;

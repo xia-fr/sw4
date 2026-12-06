@@ -184,6 +184,19 @@ void EW::processDRM(char* buffer)
       m_DRM_h = atof(token);
       CHECK_INPUT( m_DRM_h > 0, "ERROR: DRM h must be > 0, not " << token );
     }
+    // [SW-25] NEW DRM option: frame of the Cartesian positions in this input file.
+    //   usebaseframe=true  : x and y on block, image, rec, source, ssioutput, ... lines are
+    //                        in the coordinates of the original (base) run and are
+    //                        converted when the lines are read
+    //   usebaseframe=false : they are in this run's coordinates (default, as before)
+    else if( startswith("usebaseframe=",token))
+    {
+      token += 13;
+      bool on  = strcmp(token,"true")  == 0 || strcmp(token,"1") == 0;
+      bool off = strcmp(token,"false") == 0 || strcmp(token,"0") == 0;
+      CHECK_INPUT( on || off, "ERROR: DRM usebaseframe must be true or false (or 1 or 0), not " << token );
+      m_DRM_useBaseFrame = on;
+    }
     else
     {
       badOption("DRM", token);
@@ -222,6 +235,17 @@ void EW::processDRM(char* buffer)
     if (proc_zero())
       printf("> DRM grid origin in the original run's coordinates: x = %.8g, y = %.8g\n",
              m_DRM_xOffset, m_DRM_yOffset);
+    // [SW-25]
+    if (proc_zero()){
+      if ( m_DRM_useBaseFrame )
+        printf("> DRM usebaseframe=true: Cartesian x, y on input lines are read in the original run's\n"
+               ">   coordinates; this run's x = x - %.8g, y = y - %.8g. Each converted value is listed\n"
+               ">   below. All output and all later messages use this run's coordinates.\n",
+               m_DRM_xOffset, m_DRM_yOffset);
+      else
+        printf("> DRM usebaseframe=false: Cartesian x, y on input lines are in this run's coordinates\n"
+               ">   (original run's x - %.8g, y - %.8g)\n", m_DRM_xOffset, m_DRM_yOffset);
+    }
 
     // Compute the correct latitude and longitude of the DRM simulation origin based on
     // the lat/lon of the original SW4 simulation origin,the location of the DRM boundary origin,
@@ -268,6 +292,15 @@ void EW::processDRM(char* buffer)
       m_geoproj = static_cast<GeographicProjection*>(0);
       mLatOrigin = lat;
       mLonOrigin = lon;
+      // [SW-25] NEW: without a projection the lon/lat origin is NOT moved to this run's
+      //   grid origin, and mlat/mlon of the original grid command are not known here.
+      if (proc_zero())
+        printf("WARNING: the DRM command has no projection option (proj=, datum=, ellps=, lon_p=,\n"
+               "   lat_p=, scale=). This DRM run is referenced in Cartesian coordinates only: its\n"
+               "   lon/lat origin is still that of the original run, %.8g m in x and %.8g m in y away\n"
+               "   from this run's grid origin. Anything located by lat/lon (stations, sources,\n"
+               "   rupture files, geographic material models) and lat/lon written to output will be\n"
+               "   off by that amount.\n", m_DRM_xOffset, m_DRM_yOffset);
     }
     if (proc_zero())
         printf("> Computed DRM grid origin lat = %.8f, lon = %.8f\n", mLatOrigin, mLonOrigin);
@@ -798,6 +831,30 @@ void EW::readDRMHDF5_double( hid_t fid, const char *dname, float_sw4 &data )
 // - grid spacing h
 // - the total width of the grid in 3 axes, x, y, z
 //-----------------------------------------------------------------------
+// [SW-25] NEW: one base-run coordinate -> this DRM run's coordinate, with a log line.
+//   Only called when DRM is on and usebaseframe=true (see drmX, drmY in EW.h).
+//-----------------------------------------------------------------------
+float_sw4 EW::drmToRunFrame( float_sw4 v, bool isX, const char* cmd, const char* opt )
+{
+  float_sw4 vRun = v - ( isX ? m_DRM_xOffset : m_DRM_yOffset );
+  if ( proc_zero() )
+    printf("DRM usebaseframe: %s %s=%.8g (original run) -> %.8g (this run)\n", cmd, opt, v, vRun);
+  return vRun;
+}
+
+// [SW-25] NEW: text for error and warning messages: the base-run value that belongs to a
+//   value in this run's coordinates. Empty unless DRM is on with usebaseframe=true.
+//-----------------------------------------------------------------------
+std::string EW::drmBaseNote( float_sw4 vRun, bool isX )
+{
+  if ( !drmBaseFrame() )
+    return "";
+  std::stringstream note;
+  note << " (this DRM run's coordinate; " << vRun + ( isX ? m_DRM_xOffset : m_DRM_yOffset )
+       << " in the original run's coordinates, usebaseframe=true)";
+  return note.str();
+}
+
 void EW::constructDRMgrid( float_sw4 &x, float_sw4 &y, float_sw4 &z,
   float_sw4 &h, float_sw4 &lat, float_sw4 &lon )
 {

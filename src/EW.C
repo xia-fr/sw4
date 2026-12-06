@@ -510,6 +510,7 @@ EW::EW(const string& fileName, vector<vector<Source*> > & a_GlobalSources,
   m_use_DRM(false),
   m_DRM_xOffset(0.0), // [SW-24]
   m_DRM_yOffset(0.0), // [SW-24]
+  m_DRM_useBaseFrame(false), // [SW-25]
   m_DRM_iMin(-999),
   m_DRM_iMax(-999),
   m_DRM_jMin(-999),
