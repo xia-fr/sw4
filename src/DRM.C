@@ -189,6 +189,25 @@ void EW::processDRM(char* buffer)
     //                        in the coordinates of the original (base) run and are
     //                        converted when the lines are read
     //   usebaseframe=false : they are in this run's coordinates (default, as before)
+    // [SW-26] NEW DRM options: metres per degree of the lat/lon mapping, as on the grid
+    //   command. The grid command is ignored in a DRM run, so the values of the original
+    //   run's grid line have to be repeated here. They are only used without a projection.
+    //   mlat=value : metres per degree of latitude (default 111319.5, as for grid)
+    //   mlon=value : metres per degree of longitude, constant over the grid (default: not
+    //                constant, mlat*cos(latitude), as for grid)
+    else if( startswith("mlat=",token))
+    {
+      token += 5;
+      mMetersPerDegree = atof(token);
+      CHECK_INPUT( mMetersPerDegree > 0.0, "ERROR: DRM mlat must be greater than 0, not " << token );
+    }
+    else if( startswith("mlon=",token))
+    {
+      token += 5;
+      mMetersPerLongitude = atof(token);
+      CHECK_INPUT( mMetersPerLongitude > 0.0, "ERROR: DRM mlon must be greater than 0, not " << token );
+      mConstMetersPerLongitude = true;
+    }
     else if( startswith("usebaseframe=",token))
     {
       token += 13;
@@ -292,15 +311,32 @@ void EW::processDRM(char* buffer)
       m_geoproj = static_cast<GeographicProjection*>(0);
       mLatOrigin = lat;
       mLonOrigin = lon;
-      // [SW-25] NEW: without a projection the lon/lat origin is NOT moved to this run's
-      //   grid origin, and mlat/mlon of the original grid command are not known here.
-      if (proc_zero())
-        printf("WARNING: the DRM command has no projection option (proj=, datum=, ellps=, lon_p=,\n"
-               "   lat_p=, scale=). This DRM run is referenced in Cartesian coordinates only: its\n"
-               "   lon/lat origin is still that of the original run, %.8g m in x and %.8g m in y away\n"
-               "   from this run's grid origin. Anything located by lat/lon (stations, sources,\n"
-               "   rupture files, geographic material models) and lat/lon written to output will be\n"
-               "   off by that amount.\n", m_DRM_xOffset, m_DRM_yOffset);
+      // [SW-26] CHANGED: without a projection the lon/lat origin is now moved to this run's
+      //   grid origin as well, with the same mapping SW4 uses for a grid without a
+      //   projection (computeGeographicCoord, with the original origin still set above).
+      //   Replaces the Cartesian-only warning of [SW-25].
+      //   * With mlon= (constant metres per degree of longitude) the mapping is linear, so
+      //     every lat/lon lands exactly where it did in the original run.
+      //   * Without mlon= the longitude scale is mlat*cos(latitude of the point), which is
+      //     not linear: moving the origin is then only exact along the new origin's
+      //     latitude, and the note below says so.
+      double lonDRM, latDRM;
+      computeGeographicCoord( m_DRM_xOffset, m_DRM_yOffset, lonDRM, latDRM );
+      mLatOrigin = latDRM;
+      mLonOrigin = lonDRM;
+      if (proc_zero()){
+        printf("> No projection on the DRM line: lon/lat origin moved from (lat %.8f, lon %.8f) to this\n"
+               ">   run's grid origin with mlat = %.8g", lat, lon, mMetersPerDegree);
+        if ( mConstMetersPerLongitude )
+          printf(", mlon = %.8g.\n", mMetersPerLongitude);
+        else
+          printf(", mlon = mlat*cos(latitude) (not constant).\n");
+        printf(">   mlat and mlon must be those of the original run's grid command (DRM mlat= mlon=).\n");
+        if ( !mConstMetersPerLongitude )
+          printf("NOTE: without mlon= the lat/lon mapping is not linear, so positions given by lat/lon\n"
+                 "   agree with the original run only approximately (exactly along this run's origin\n"
+                 "   latitude). If the original grid command had mlon=, give the same value here.\n");
+      }
     }
     if (proc_zero())
         printf("> Computed DRM grid origin lat = %.8f, lon = %.8f\n", mLatOrigin, mLonOrigin);

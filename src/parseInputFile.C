@@ -270,6 +270,9 @@ bool EW::parseInputFile( vector<vector<Source*> > & a_GlobalUniqueSources,
   //   files (rechdf5 station lists, rupture and rupturehdf5 files, ...). The Cartesian
   //   pfile is always read in base-run coordinates in a DRM run ([SW-24]), with or
   //   without usebaseframe.
+  // [SW-26] lat/lon positions: the DRM command moves the lon/lat origin to this run's grid
+  //   origin (with a projection, or with mlat/mlon when there is none), so lat/lon inputs
+  //   need no conversion here.
   while (!inputFile.eof())
   {
     inputFile.getline(buffer, 256);
