@@ -6509,6 +6509,7 @@ void EW::processRupture(char* buffer, vector<vector<Source*> > & a_GlobalUniqueS
   float_sw4* par=NULL;
   int* ipar=NULL;
   int npar=0, nipar=0, ncyc=0;
+  int nDrmDropped=0;   // [SW-27] points left out because they are beyond the DRM box
   if( rfileset )
   {
      //  g(t) defined by spline points on a uniform grid, read from file.
@@ -6703,7 +6704,13 @@ void EW::processRupture(char* buffer, vector<vector<Source*> > & a_GlobalUniqueS
 // only check the z>zmin when we have topography. For a flat free surface, we will remove sources too 
 // close or above the surface in the call to mGlobalUniqueSources[i]->correct_Z_level()
 
-	if (x < xmin || x > m_global_xmax || y < ymin || y > m_global_ymax || z < zmin || z > m_global_zmax)
+	// [SW-27] NEW: in a DRM run, leave out the points that cannot put any force on a node
+	//   where source forces are kept (EW::drmSourceBeyondBox); counted, not reported one by one
+	if ( m_use_DRM && drmSourceBeyondBox( x, y, z ) )
+	{
+	  nDrmDropped++;
+	}
+	else if (x < xmin || x > m_global_xmax || y < ymin || y > m_global_ymax || z < zmin || z > m_global_zmax)
 	{
 	  stringstream sourceposerr;
 	  sourceposerr << endl
@@ -6815,6 +6822,9 @@ void EW::processRupture(char* buffer, vector<vector<Source*> > & a_GlobalUniqueS
     if (proc_zero())
       printf("Read npts=%i, made %i point moment tensor sources, nu1=%i, nu2=%i, nu3=%i\n", 
 	     npts, nSources, nu1, nu2, nu3);
+    if ( proc_zero() && m_use_DRM )   // [SW-27]
+      printf("DRM: %i rupture points are more than one grid spacing outside the DRM box and were left\n"
+             "     out (their motion enters through the DRM node motions); %i sources kept.\n", nDrmDropped, nSources);
     
     fclose(fd);
   }

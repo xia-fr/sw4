@@ -698,6 +698,7 @@ void readRuptureHDF5(char *fname, vector<vector<Source*> > & a_GlobalUniqueSourc
   float_sw4* par=NULL;
   int* ipar=NULL;
   int npar=0, nipar=0, ncyc=0, sr1pos=0;
+  int nDrmDropped=0;   // [SW-27] points left out because they are beyond the DRM box
   // read all point sources
   for (int pts=0; pts<npts; pts++) 
   {
@@ -722,6 +723,23 @@ void readRuptureHDF5(char *fname, vector<vector<Source*> > & a_GlobalUniqueSourc
 
     // nothing to do if nt1=nt2=nt3=0
     if (nt1<=0 && nt2<=0 && nt3<=0) continue;
+
+    // [SW-27] NEW: in a DRM run, leave out the points that cannot put any force on a node
+    //   where source forces are kept (EW::drmSourceBeyondBox). This is decided from the
+    //   position alone, before the time function is copied and the Source is built. The
+    //   point's samples in SR1 still have to be stepped over.
+    if ( ew->usingDRM() )
+    {
+      double xd, yd;
+      ew->computeCartesianCoord(xd, yd, lon, lat);
+      if ( ew->drmSourceBeyondBox( xd, yd, dep*1e3 ) )
+      {
+        if (nt1 > 0)
+          sr1pos += nt1;
+        nDrmDropped++;
+        continue;
+      }
+    }
 
     if (world_rank == 0 && mVerbose >= 2)
     {
@@ -911,6 +929,11 @@ void readRuptureHDF5(char *fname, vector<vector<Source*> > & a_GlobalUniqueSourc
   } // end for all sources
   if (world_rank == 0)
     printf("Read npts=%i, made %i point moment tensor sources, nu1=%i, nu2=%i, nu3=%i\n", npts, nSources, nu1, nu2, nu3);
+  if (world_rank == 0 && ew->usingDRM())   // [SW-27]
+    printf("DRM: %i of the %i rupture points are more than one grid spacing outside the DRM box and\n"
+           "     were left out (their motion enters through the DRM node motions); %i sources kept.\n"
+           "     Forces of the kept sources are still set to zero on and outside the DRM boundary.\n",
+           nDrmDropped, npts, nSources);
 
   etime = MPI_Wtime();
   if (is_debug && world_rank == 0) 

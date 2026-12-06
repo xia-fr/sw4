@@ -250,6 +250,10 @@ float_sw4 drmY( float_sw4 y, const char* cmd, const char* opt )
    { return drmBaseFrame() ? drmToRunFrame( y, false, cmd, opt ) : y; }
 float_sw4 drmToRunFrame( float_sw4 v, bool isX, const char* cmd, const char* opt );
 std::string drmBaseNote( float_sw4 vRun, bool isX );
+// [SW-27] NEW: true when a point source at (x,y,z) of this DRM run cannot put any force on
+//   a node where source forces are kept (see maskForce), so that it need not be created.
+//   Always false when DRM is off.
+bool drmSourceBeyondBox( float_sw4 x, float_sw4 y, float_sw4 z );
 // these min and max values are the same on each processor and represent
 // the global min/max boundaries of drm
 float_sw4 m_DRM_xMin, m_DRM_xMax, m_DRM_yMin, m_DRM_yMax, m_DRM_zMax;

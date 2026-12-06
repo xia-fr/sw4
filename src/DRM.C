@@ -891,6 +891,33 @@ std::string EW::drmBaseNote( float_sw4 vRun, bool isX )
   return note.str();
 }
 
+// [SW-27] NEW: can a point source at (x,y,z), in this run's coordinates, be left out?
+//
+//   maskForce() keeps source forces only on grid nodes that are at least two nodes inside
+//   the DRM box (from its four sides and its bottom); on the two outermost node layers of
+//   the box and everywhere outside it they are set to zero. A point source is spread over
+//   the six nodes ic-2..ic+3 in each direction, where node ic is the last one at or before
+//   the source (Source::set_grid_point_sources4), so it reaches less than three grid
+//   spacings from its position. A source can therefore still put force on a kept node as
+//   long as it is less than one grid spacing outside a box face (2 nodes in + 3 reach):
+//
+//       needed if  xMin - h <= x <= xMax + h,  yMin - h <= y <= yMax + h,  z <= zMax + h
+//
+//   h is the spacing of the coarsest grid of the run (m_h_base). On a finer grid both the
+//   two-node rule and the reach are smaller, so this margin is on the safe side there:
+//   it may keep a source that ends up fully masked, it never drops one that is needed.
+//   Sources that are kept are still masked by maskForce() exactly as before.
+//-----------------------------------------------------------------------
+bool EW::drmSourceBeyondBox( float_sw4 x, float_sw4 y, float_sw4 z )
+{
+  if ( !m_use_DRM )
+    return false;
+  const float_sw4 m = m_h_base;
+  return x < m_DRM_xMin - m || x > m_DRM_xMax + m ||
+         y < m_DRM_yMin - m || y > m_DRM_yMax + m ||
+         z > m_DRM_zMax + m;
+}
+
 void EW::constructDRMgrid( float_sw4 &x, float_sw4 &y, float_sw4 &z,
   float_sw4 &h, float_sw4 &lat, float_sw4 &lon )
 {
