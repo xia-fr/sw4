@@ -699,6 +699,7 @@ void readRuptureHDF5(char *fname, vector<vector<Source*> > & a_GlobalUniqueSourc
   int* ipar=NULL;
   int npar=0, nipar=0, ncyc=0, sr1pos=0;
   int nDrmDropped=0;   // [SW-27] points left out because they are beyond the DRM box
+  int nEmpty=0;        // [SW-28] points without any time series (nt1=nt2=nt3=0)
   // read all point sources
   for (int pts=0; pts<npts; pts++) 
   {
@@ -722,7 +723,7 @@ void readRuptureHDF5(char *fname, vector<vector<Source*> > & a_GlobalUniqueSourc
     nt3 = (int)point_data[pts].nt3;
 
     // nothing to do if nt1=nt2=nt3=0
-    if (nt1<=0 && nt2<=0 && nt3<=0) continue;
+    if (nt1<=0 && nt2<=0 && nt3<=0) { nEmpty++; continue; }   // [SW-28] counted for the DRM summary
 
     // [SW-27] NEW: in a DRM run, leave out the points that cannot put any force on a node
     //   where source forces are kept (EW::drmSourceBeyondBox). This is decided from the
@@ -929,11 +930,19 @@ void readRuptureHDF5(char *fname, vector<vector<Source*> > & a_GlobalUniqueSourc
   } // end for all sources
   if (world_rank == 0)
     printf("Read npts=%i, made %i point moment tensor sources, nu1=%i, nu2=%i, nu3=%i\n", npts, nSources, nu1, nu2, nu3);
-  if (world_rank == 0 && ew->usingDRM())   // [SW-27]
-    printf("DRM: %i of the %i rupture points are more than one grid spacing outside the DRM box and\n"
-           "     were left out (their motion enters through the DRM node motions); %i sources kept.\n"
-           "     Forces of the kept sources are still set to zero on and outside the DRM boundary.\n",
-           nDrmDropped, npts, nSources);
+  // [SW-27], [SW-28] one summary whose counts add up to the number of points in the file
+  if (world_rank == 0 && ew->usingDRM())
+  {
+    int nOther = npts - nEmpty - nDrmDropped - nSources;
+    printf("DRM: of the %i rupture points,\n", npts);
+    printf("     %i have no time series and are skipped (as in a run without DRM);\n", nEmpty);
+    printf("     %i are more than one grid spacing outside the DRM box and were left out\n"
+           "        (their motion enters through the DRM node motions);\n", nDrmDropped);
+    printf("     %i were made into sources. Their forces are still set to zero on and outside\n"
+           "        the DRM boundary.\n", nSources);
+    if ( nOther != 0 )
+      printf("     %i others made no source (see the messages above).\n", nOther);
+  }
 
   etime = MPI_Wtime();
   if (is_debug && world_rank == 0) 

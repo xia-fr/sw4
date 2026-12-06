@@ -6510,6 +6510,7 @@ void EW::processRupture(char* buffer, vector<vector<Source*> > & a_GlobalUniqueS
   int* ipar=NULL;
   int npar=0, nipar=0, ncyc=0;
   int nDrmDropped=0;   // [SW-27] points left out because they are beyond the DRM box
+  int nEmpty=0;        // [SW-28] points without any time series (nt1=nt2=nt3=0)
   if( rfileset )
   {
      //  g(t) defined by spline points on a uniform grid, read from file.
@@ -6579,7 +6580,7 @@ void EW::processRupture(char* buffer, vector<vector<Source*> > & a_GlobalUniqueS
       ret = fgets(buf,bufsize,fd);
       sscanf(buf,"%lg %lg %i %lg %i %lg %i", &rake, &slip1, &nt1, &slip2, &nt2, &slip3, &nt3);
 // nothing to do if nt1=nt2=nt3=0
-      if (nt1<=0 && nt2<=0 && nt3<=0) continue;
+      if (nt1<=0 && nt2<=0 && nt3<=0) { nEmpty++; continue; }   // [SW-28] counted for the DRM summary
       if (proc_zero() && mVerbose >= 2)
       {
 	printf("point #%i: lon=%g, lat=%g, dep=%g, stk=%g, dip=%g, area=%g, tinit=%g, dt=%g\n", 
@@ -6822,9 +6823,19 @@ void EW::processRupture(char* buffer, vector<vector<Source*> > & a_GlobalUniqueS
     if (proc_zero())
       printf("Read npts=%i, made %i point moment tensor sources, nu1=%i, nu2=%i, nu3=%i\n", 
 	     npts, nSources, nu1, nu2, nu3);
-    if ( proc_zero() && m_use_DRM )   // [SW-27]
-      printf("DRM: %i rupture points are more than one grid spacing outside the DRM box and were left\n"
-             "     out (their motion enters through the DRM node motions); %i sources kept.\n", nDrmDropped, nSources);
+    // [SW-27], [SW-28] one summary whose counts add up to the number of points in the file
+    if ( proc_zero() && m_use_DRM )
+    {
+      int nOther = npts - nEmpty - nDrmDropped - nSources;
+      printf("DRM: of the %i rupture points,\n", npts);
+      printf("     %i have no time series and are skipped (as in a run without DRM);\n", nEmpty);
+      printf("     %i are more than one grid spacing outside the DRM box and were left out\n"
+             "        (their motion enters through the DRM node motions);\n", nDrmDropped);
+      printf("     %i were made into sources. Their forces are still set to zero on and outside\n"
+             "        the DRM boundary.\n", nSources);
+      if ( nOther != 0 )
+        printf("     %i others made no source (see the messages above).\n", nOther);
+    }
     
     fclose(fd);
   }
