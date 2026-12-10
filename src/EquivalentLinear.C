@@ -727,7 +727,7 @@ void EW::preprocessInterfaceEQL(vector<Sarray>& field)
     // north and south of the boundary point from each grid.
     // We set the values to be in the finer grid, since they'll overwrite the
     // coarser grid later on at these overlap areas
-    int ni=m_iEndIntEQL[g]-m_iStartIntEQL[g]+1, nj=m_jEndIntEQL[g]-m_jStartIntEQL[g]+1;
+    int ni=m_iEndInt[g]-m_iStartInt[g]+1, nj=m_jEndInt[g]-m_jStartInt[g]+1;
     int g0_ib=m_iStartInt[g], g0_jb=m_jStartInt[g], g1_ib=m_iStartInt[g+1], g1_jb=m_jStartInt[g+1];
     int g0_k=m_kStartInt[g], g1_k=m_kEndInt[g+1];
     for( int jx = 0; jx <= nj; jx++ )
@@ -743,11 +743,11 @@ void EW::preprocessInterfaceEQL(vector<Sarray>& field)
       }
       else // aboveGrid_h = 1/2 * thisGrid_h
       {
-        field[g+1](g1_ib+(2*ix), g1_jb+(2*jx), g1_k) = 
-                            (field[g](g0_ib+ix, g0_jb+jx, g0_k+1)
-                            +field[g](g0_ib+ix, g0_jb+jx, g0_k+2)
-                            +field[g+1](g1_ib+(2*ix), g1_jb+(2*jx), g1_k-1)
-                            +field[g+1](g1_ib+(2*ix), g1_jb+(2*jx), g1_k-2))/4.0;
+        field[g+1](2*(g0_ib+ix)-1, 2*(g0_jb+jx)-1, g1_k) = 
+                    (field[g](g0_ib+ix, g0_jb+jx, g0_k+1)
+                    +field[g](g0_ib+ix, g0_jb+jx, g0_k+2)
+                    +field[g+1](2*(g0_ib+ix)-1, 2*(g0_jb+jx)-1, g1_k-1)
+                    +field[g+1](2*(g0_ib+ix)-1, 2*(g0_jb+jx)-1, g1_k-2))/4.0;
       }
     }
     communicate_array(field[g+1], g+1);
@@ -770,81 +770,24 @@ void EW::preprocessInterfaceEQL(vector<Sarray>& field)
 //-----------------------------------------------------------------------
 void EW::interpolateEQL(vector<Sarray>& field, int g, int g_k)
 {
-  int ni=m_iEndInt[g]-m_iStartInt[g]+1, nj=m_jEndInt[g]-m_jStartInt[g]+1;
-  int g1_ib=m_iStartInt[g+1], g1_jb=m_jStartInt[g+1];
-
-  // 1. The center points
-  for( int jx = 1; jx <= nj; jx++ )
-  for( int ix = 1; ix <= ni; ix++ )
+  // On grid g+1, points with odd i and odd j lie over points of grid g
+  // (i = 2*I-1) and were set by the caller. Fill the points in between
+  // from those values only (bilinear interpolation), so the result does
+  // not depend on the processor layout.
+  Sarray& f = field[g+1];
+  for( int j = m_jStartInt[g+1]; j <= m_jEndInt[g+1]; j++ )
+  for( int i = m_iStartInt[g+1]; i <= m_iEndInt[g+1]; i++ )
   {
-    field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-1), g_k) = 
-      (field[g+1](g1_ib+(2*ix-2), g1_jb+(2*jx-2), g_k)
-      +field[g+1](g1_ib+(2*ix-2), g1_jb+(2*jx-0), g_k)
-      +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-2), g_k)
-      +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-0), g_k)
-      )/4.0;
-  }
-
-  // 2. odd points in ix
-  for( int jx = 0; jx <= nj; jx++ )
-  for( int ix = 1; ix <= ni; ix++ )
-  {
-    if (jx == 0)
-    {
-      field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-0), g_k) = 
-        (field[g+1](g1_ib+(2*ix-2), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx+1), g_k)
-        )/3.0;
-    }
-    else if (jx == nj)
-    {
-      field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-0), g_k) = 
-        (field[g+1](g1_ib+(2*ix-2), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-1), g_k)
-        )/3.0;
-    }
-    else
-    {
-      field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-0), g_k) = 
-        (field[g+1](g1_ib+(2*ix-2), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx+1), g_k)
-        +field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-1), g_k)
-        )/4.0;
-    }
-  }
-
-  // 3. odd points in jx
-  for( int jx = 1; jx <= nj; jx++ )
-  for( int ix = 0; ix <= ni; ix++ )
-  {
-    if (ix == 0)
-    {
-      field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-1), g_k) = 
-        (field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-2), g_k)
-        +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix+1), g1_jb+(2*jx-1), g_k)
-        )/3.0;
-    }
-    else if (ix == ni)
-    {
-      field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-1), g_k) = 
-        (field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-2), g_k)
-        +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-1), g_k)
-        )/3.0;
-    }
-    else
-    {
-      field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-1), g_k) = 
-        (field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-2), g_k)
-        +field[g+1](g1_ib+(2*ix-0), g1_jb+(2*jx-0), g_k)
-        +field[g+1](g1_ib+(2*ix+1), g1_jb+(2*jx-1), g_k)
-        +field[g+1](g1_ib+(2*ix-1), g1_jb+(2*jx-1), g_k)
-        )/4.0;
-    }
+    bool iOdd = (i % 2 != 0), jOdd = (j % 2 != 0);
+    if (iOdd && jOdd)
+      continue;                                   // over a coarse point
+    else if (!iOdd && jOdd)                       // between two in x
+      f(i,j,g_k) = (f(i-1,j,g_k) + f(i+1,j,g_k))/2.0;
+    else if (iOdd && !jOdd)                       // between two in y
+      f(i,j,g_k) = (f(i,j-1,g_k) + f(i,j+1,g_k))/2.0;
+    else                                          // center of four
+      f(i,j,g_k) = (f(i-1,j-1,g_k) + f(i+1,j-1,g_k)
+                   +f(i-1,j+1,g_k) + f(i+1,j+1,g_k))/4.0;
   }
 }
 
@@ -876,7 +819,7 @@ void EW::processInterfaceEQL(vector<Sarray>& field)
       }
       else // aboveGrid_h = 1/2 * thisGrid_h
       {
-        field[g](g0_ib+ix, g0_jb+jx, g0_k-kx) = field[g+1](g1_ib+(2*ix), g1_jb+(2*jx), g1_k-(2*kx));
+        field[g](g0_ib+ix, g0_jb+jx, g0_k-kx) = field[g+1](2*(g0_ib+ix)-1, 2*(g0_jb+jx)-1, g1_k-(2*kx));
       }
     }
 
