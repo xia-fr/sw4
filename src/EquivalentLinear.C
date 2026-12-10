@@ -976,10 +976,10 @@ void EW::extrapolateInXY_EQL( vector<Sarray>& field )
     #pragma omp parallel for
     for( int k=m_kStart[g] ; k <= m_kEnd[g] ; k++ )
     for( int j=m_jStart[g] ; j <= m_jEnd[g] ; j++ )
-    for( int i=m_iStart[g] ; i < m_iStartIntEQL[g] ; i++ )
+    for( int i=m_iStart[g] ; i < m_iStartInt[g] ; i++ )
     {
       if( field[g](i,j,k) == -1 )
-        field[g](i,j,k) = field[g](m_iStartIntEQL[g],j,k);
+        field[g](i,j,k) = field[g](m_iStartInt[g],j,k);
     }
     #pragma omp parallel for
     for( int k=m_kStart[g] ; k <= m_kEnd[g] ; k++ )
@@ -993,11 +993,11 @@ void EW::extrapolateInXY_EQL( vector<Sarray>& field )
     //Extrapolate in j
     #pragma omp parallel for
     for( int k=m_kStart[g] ; k <= m_kEnd[g] ; k++ )
-    for( int j=m_jStart[g] ; j < m_jStartIntEQL[g] ; j++ )
+    for( int j=m_jStart[g] ; j < m_jStartInt[g] ; j++ )
     for( int i=m_iStart[g] ; i <= m_iEnd[g] ; i++ )
     {
       if( field[g](i,j,k) == -1 )
-        field[g](i,j,k) = field[g](i,m_jStartIntEQL[g],k);
+        field[g](i,j,k) = field[g](i,m_jStartInt[g],k);
     }
     #pragma omp parallel for
     for( int k=m_kStart[g] ; k <= m_kEnd[g] ; k++ )
@@ -1262,7 +1262,7 @@ void EW::check_materials_EQL()
 //-----------------------------------------------------------------------
 float_sw4 EW::localMin_EQL(std::vector<Sarray> & a_field) 
 {
-  float_sw4 lmin_all = a_field[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]);
+  float_sw4 lmin_all = 1e38;
  
   for (int g = 0; g < mNumberOfGrids; g++)
     {
@@ -1291,7 +1291,7 @@ float_sw4 EW::localMin_EQL(std::vector<Sarray> & a_field)
 //-----------------------------------------------------------------------
 float_sw4 EW::localMax_EQL(std::vector<Sarray> & a_field) 
 {
-  float_sw4 lmax_all = a_field[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]);
+  float_sw4 lmax_all = -1e38;
   for (int g = 0; g < mNumberOfGrids; g++)
     {
        float_sw4 lmax=-1e38;
@@ -1318,8 +1318,7 @@ float_sw4 EW::localMax_EQL(std::vector<Sarray> & a_field)
 //-----------------------------------------------------------------------
 float_sw4 EW::localMinVp_EQL() 
 {
-  float_sw4 lmin_all = sqrt((2.*mMu[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0])+mLambda[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]))
-			 /mRho[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]));
+  float_sw4 lmin_all = 1e38;
  
   for (int g = 0; g < mNumberOfGrids; g++)
     {
@@ -1346,8 +1345,7 @@ float_sw4 EW::localMinVp_EQL()
 //-----------------------------------------------------------------------
 float_sw4 EW::localMaxVp_EQL() 
 {
-  float_sw4 lmax_all = sqrt((2.*mMu[0](m_iStart[0],m_jStart[0],m_kStart[0])+mLambda[0](m_iStart[0],m_jStart[0],m_kStart[0]))
-			 /mRho[0](m_iStart[0],m_jStart[0],m_kStart[0]));
+  float_sw4 lmax_all = -1e38;
  
   for (int g = 0; g < mNumberOfGrids; g++)
     {
@@ -1375,7 +1373,7 @@ float_sw4 EW::localMaxVp_EQL()
 //-----------------------------------------------------------------------
 float_sw4 EW::localMinVs_EQL() 
 {
-  float_sw4 lmin_all = sqrt(mMu[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0])/mRho[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]));
+  float_sw4 lmin_all = 1e38;
  
   for (int g = 0; g < mNumberOfGrids; g++)
     {
@@ -1403,7 +1401,7 @@ float_sw4 EW::localMinVs_EQL()
 //-----------------------------------------------------------------------
 float_sw4 EW::localMaxVs_EQL() 
 {
-  float_sw4 lmax_all = sqrt(mMu[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0])/mRho[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]));
+  float_sw4 lmax_all = -1e38;
  
   for (int g = 0; g < mNumberOfGrids; g++)
     {
@@ -1430,10 +1428,8 @@ float_sw4 EW::localMaxVs_EQL()
 //-----------------------------------------------------------------------
 float_sw4 EW::localMinVpOverVs_EQL() 
 {
-  float_sw4 lmin_all = sqrt((2.*mMu[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0])+mLambda[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]))
-			 /mRho[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]))/sqrt(mMu[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0])
-									     /mRho[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]));
- 
+  float_sw4 lmin_all = 1e38;
+
   for (int g = 0; g < mNumberOfGrids; g++)
     {
        float_sw4 lmin=1e38;
@@ -1460,9 +1456,7 @@ float_sw4 EW::localMinVpOverVs_EQL()
 //-----------------------------------------------------------------------
 float_sw4 EW::localMaxVpOverVs_EQL() 
 {
-  float_sw4 lmax_all = sqrt((2.*mMu[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0])+mLambda[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]))
-			 /mRho[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]))/sqrt(mMu[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0])
-									     /mRho[0](m_iStartIntEQL[0],m_jStartIntEQL[0],m_kStartIntEQL[0]));
+  float_sw4 lmax_all = -1e38;
  
   for (int g = 0; g < mNumberOfGrids; g++)
     {
