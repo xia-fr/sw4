@@ -600,6 +600,8 @@ bool EW::parseInputFile( vector<vector<Source*> > & a_GlobalUniqueSources,
         processMaterialIfile(buffer);
       else if (startswith("material", buffer))
         processMaterial(buffer);
+      else if (startswith("imageEQL", buffer))   // [SW-38] before "image", which it starts with
+        processImage(buffer, false, true);
       else if (startswith("imagehdf5", buffer))
         processImage(buffer, true);
       else if (startswith("image", buffer))
@@ -5346,7 +5348,7 @@ void EW::deprecatedImageMode(int value, const char* name) const
 }
 
 //-----------------------------------------------------------------------
-void EW::processImage(char* buffer, bool use_hdf5)
+void EW::processImage(char* buffer, bool use_hdf5, bool eql)
 {
    int cycle=-1, cycleInterval=0;
 //   int pfs = 0, nwriters=1;
@@ -5371,7 +5373,7 @@ void EW::processImage(char* buffer, bool use_hdf5)
   bool mode_is_grid = false;
   
   char* token = strtok(buffer, " \t");
-  if ( strcmp("image", token) != 0 && strcmp("imagehdf5", token) != 0 )
+  if ( strcmp("image", token) != 0 && strcmp("imagehdf5", token) != 0 && strcmp("imageEQL", token) != 0 )
   {
     cerr << "Processing image command: " << "ERROR: not an image line...: " << token;
     MPI_Abort( MPI_COMM_WORLD, 1 );
@@ -5389,6 +5391,15 @@ void EW::processImage(char* buffer, bool use_hdf5)
     if (startswith("#", token) || startswith(" ", buffer))
       // Ignore commented lines and lines with just a space.
       break;
+    // [SW-38] imageEQL is written at cycle 0 of every EQL iteration; no timing options
+    if ( eql && ( startswith("time=", token) || startswith("timeInterval=", token) ||
+                  startswith("cycle=", token) || startswith("cycleInterval=", token) ) )
+    {
+      if ( proc_zero() )
+        cerr << "Processing imageEQL command: timing options are not allowed (it is written "
+             << "at the start of every EQL iteration), not: " << token << endl;
+      MPI_Abort( MPI_COMM_WORLD, 1 );
+    }
     if (startswith("time=", token) )
     {
       token += 5; // skip time=
@@ -5491,6 +5502,9 @@ void EW::processImage(char* buffer, bool use_hdf5)
       else if (strcmp(token, "grads") == 0)   mode = Image::GRADS;
       else if (strcmp(token, "qp") == 0) mode = Image::QP;
       else if (strcmp(token, "qs") == 0) mode = Image::QS;
+      else if (eql && strcmp(token, "ggmax") == 0)   mode = Image::GGMAX;   // [SW-38]
+      else if (eql && strcmp(token, "vsratio") == 0) mode = Image::VSRATIO; // [SW-38]
+      else if (eql && strcmp(token, "emax") == 0)    mode = Image::EMAX;    // [SW-38]
       //      else if (strcmp(token, "hvel") == 0) mode = Image::HVEL;
       else
       {
@@ -5595,6 +5609,29 @@ void EW::processImage(char* buffer, bool use_hdf5)
              << ( locationType == Image::X ? m_global_xmax : m_global_ymax )
              << "); image '" << filePrefix << "' will not be created" << endl;
      return;
+  }
+
+  // [SW-38] imageEQL: only material quantities, written at cycle 0 of each EQL iteration
+  if ( eql )
+  {
+    if ( !( mode == Image::RHO || mode == Image::MU || mode == Image::LAMBDA || mode == Image::P ||
+            mode == Image::S || mode == Image::QP || mode == Image::QS || mode == Image::GGMAX ||
+            mode == Image::VSRATIO || mode == Image::EMAX ) || mode_is_grid )
+    {
+      if ( proc_zero() )
+        cerr << "Processing imageEQL command: mode must be one of "
+             << "rho|mu|lambda|p|s|qp|qs|ggmax|vsratio|emax" << endl;
+      MPI_Abort( MPI_COMM_WORLD, 1 );
+    }
+    if ( !coordWasSet )
+    {
+      cerr << "Processing imageEQL command: one of the coordinate (x,y,z) option must be set" << endl;
+      MPI_Abort( MPI_COMM_WORLD, 1 );
+    }
+    Image* ie = new Image(this, 0.0, 0.0, 0, 0, filePrefix, mode, locationType, coordValue,
+                          use_double, use_hdf5);
+    mImageEQLFiles.push_back(ie);
+    return;
   }
 
   if ( !timingSet )

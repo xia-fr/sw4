@@ -165,7 +165,7 @@ void deprecatedOption(const string& command,
 void processTime(char* buffer);
 void processTwilight(char* buffer);
 void processFileIO(char* buffer);
-void processImage(char* buffer, bool usehdf5);
+void processImage(char* buffer, bool usehdf5, bool eql=false);
 void processImage3D(char* buffer);
 void processSfileOutput(char* buffer);
 void processESSI3D(char* buffer);
@@ -1470,6 +1470,9 @@ void velsum_ci( int is, int ie, int js, int je, int ks, int ke,
 
 // Equivalent linear functions
 bool usingEQL(){return m_use_EQL;};
+// [SW-38] NEW: imageEQL output (see mImageEQLFiles)
+void writeEQLImages( int a_iter, bool a_final, bool a_emax );
+float_sw4 veModulusFactor( float_sw4 a_q );   // |M| at m_velo_omega for quality factor a_q
 int getEQLIter(){return m_iter_EQL;};
 void incrementEQLIter(){m_iter_EQL += 1;};
 bool isEQLConverged();
@@ -1771,6 +1774,10 @@ float mSACFileErrorTolerance;
 
 // Image file info
 vector<Image*> mImageFiles; 
+// [SW-38] NEW: imageEQL planes, written at the start of every EQL iteration (material
+//   at reference frequency) and, for mode=emax, after each EQL update
+vector<Image*> mImageEQLFiles;
+
 vector<Image3D*> mImage3DFiles;
 vector<ESSI3D*> mESSI3DFiles; 
 vector<SfileOutput*> mSfiles;

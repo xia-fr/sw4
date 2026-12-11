@@ -50,7 +50,7 @@
 // initializing static member
 int Image::mPreceedZeros=0;
 
-int Image::MODES=40;
+int Image::MODES=43;
 
 Image* Image::nil=static_cast<Image*>(0);
 
@@ -134,6 +134,9 @@ Image::Image(EW * a_ew,
   mMode2Suffix[GRADS] = "grads";
   mMode2Suffix[QP] = "qp";
   mMode2Suffix[QS] = "qs";
+  mMode2Suffix[GGMAX] = "ggmax";
+  mMode2Suffix[VSRATIO] = "vsratio";
+  mMode2Suffix[EMAX] = "emax";
 
   mOrientationString.resize(4);
   mOrientationString[UNDEFINED] = "undefined";
@@ -803,6 +806,43 @@ void Image::computeImageQuantity(std::vector<Sarray> &a_mu, int a_nComp )
     }
   }
 } // end Image::computeImageQuantity()
+
+//-----------------------------------------------------------------------
+// [SW-38] NEW: same plane loop as computeImageQuantity, but the value at each point
+//   comes from f(g,i,j,k), so imageEQL quantities need no full-size scratch arrays.
+void Image::computeImagePointwise( const std::function<float_sw4(int,int,int,int)>& f )
+{
+  ASSERT(m_isDefinedMPIWriters);
+  bool iwrite   = plane_in_proc(m_gridPtIndex[0]);
+  if (iwrite)
+  {
+    int gmin, gmax;
+    if( mLocationType == Image::Z )
+       gmin = gmax = m_gridPtIndex[1];
+    else
+    {
+       gmin = 0;
+       gmax = mEW->mNumberOfGrids-1;
+    }
+    for( int g=gmin ; g <= gmax ; g++ )
+    {
+       size_t ni = (mWindow[g][1]-mWindow[g][0]+1);
+       size_t nij= (mWindow[g][1]-mWindow[g][0]+1)*(mWindow[g][3]-mWindow[g][2]+1);
+#pragma omp parallel for
+       for( int kk = mWindow[g][4]; kk <= mWindow[g][5]; kk++)
+	  for (int jj = mWindow[g][2]; jj <= mWindow[g][3]; jj++)
+	     for (int ii = mWindow[g][0]; ii <= mWindow[g][1]; ii++)
+	     {
+		size_t iField = (ii-mWindow[g][0])+ni*(jj-mWindow[g][2])+nij*(kk-mWindow[g][4]);
+		float_sw4 val = f(g,ii,jj,kk);
+		if( m_double )
+		   m_doubleField[g][iField] = (double) val;
+		else
+		   m_floatField[g][iField] = (float) val;
+	     }
+    }
+  }
+} // end Image::computeImagePointwise()
 
 //-----------------------------------------------------------------------
 void Image::computeImageGrid( std::vector<Sarray> &a_X, std::vector<Sarray> &a_Y, std::vector<Sarray> &a_Z )

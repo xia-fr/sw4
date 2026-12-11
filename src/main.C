@@ -241,6 +241,9 @@ main(int argc, char **argv)
 
           // EQLTODO: ADD OPTION TO SAVE THESE INTERMITTENT RESULTS AS WELL?
 
+          // [SW-38] imageEQL: material at the start of this iteration
+          simulation.writeEQLImages( simulation.getEQLIter(), false, false );
+
           // Run iteration with equivalent linear material properties
           // - simulation.solve(...) automatically sets U, Um, etc. memory variables
           //   to zero at start of simulation, and resets time variables
@@ -250,7 +253,20 @@ main(int argc, char **argv)
 
           // Update equivalent linear material properties
           //simulation.reverse_setup_viscoelastic();
+#if USE_HDF5
+          // solve() already ran reverse_setup_viscoelastic after its time loop
+#else
+          // [SW-38] without HDF5, solve() does not run reverse_setup_viscoelastic (it sits
+          //   inside #if USE_HDF5 there), so do it here: calculateEQLUpdate resets mu from
+          //   its reference value but leaves lambda alone, and setup_viscoelastic below
+          //   would otherwise scale lambda up again on every iteration
+          if ( simulation.usingAttenuation() && simulation.use_twilight_forcing() == NULL )
+            simulation.reverse_setup_viscoelastic();
+#endif
           simulation.calculateEQLUpdate(GlobalSources[0]);
+          // [SW-38] imageEQL mode=emax: the strain that drove this update (zeroed later
+          //   in isEQLConverged)
+          simulation.writeEQLImages( simulation.getEQLIter(), false, true );
           simulation.setup_viscoelastic(); // calculates VE mu and lambda with updated qs&qp
           // preprocess sources in future for the sources that need correction by mu?
 
@@ -258,6 +274,9 @@ main(int argc, char **argv)
         }
         if (myRank == 0)
           cout << endl << "EQUIVALENT LINEAR FINAL ITERATION: " << simulation.getEQLIter() << endl;
+
+        // [SW-38] imageEQL: material of the final iteration
+        simulation.writeEQLImages( simulation.getEQLIter(), true, false );
 
         // Run final iteration after convergence detected
         simulation.solve( GlobalSources[0], GlobalTimeSeries[0], simulation.mMu,  

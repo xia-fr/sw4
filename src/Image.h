@@ -36,6 +36,7 @@
 #include <string>
 #include <sstream>
 #include <vector>
+#include <functional>
 
 #include "boundaryConditionTypes.h"
 #include "Sarray.h"
@@ -50,7 +51,9 @@ public:
    enum ImageMode { NONE, UX, UY, UZ, RHO, LAMBDA, MU, P, S, UXEXACT, UYEXACT, UZEXACT, DIV, CURLMAG,
 		    DIVDT, CURLMAGDT, LAT, LON, TOPO, GRIDX, GRIDY, GRIDZ, UXERR, UYERR, UZERR, 
 		    MAGDUDT, HMAGDUDT, HMAXDUDT, VMAXDUDT, MAG, HMAG, HMAX, VMAX,
-		    GRADRHO, GRADMU, GRADLAMBDA, GRADP, GRADS, QP, QS }; 
+		    GRADRHO, GRADMU, GRADLAMBDA, GRADP, GRADS, QP, QS,
+		    GGMAX, VSRATIO, EMAX }; // [SW-38] last three: imageEQL only
+
 
 static int MODES;
 static Image* nil;
@@ -85,6 +88,8 @@ void computeGridPtIndex();
 void allocatePlane();
 
 void computeImageQuantity(std::vector<Sarray> &a_mu, int a_nComp);
+// [SW-38] NEW: fill the plane from a value computed point by point, f(g,i,j,k)
+void computeImagePointwise( const std::function<float_sw4(int,int,int,int)>& f );
 void computeImagePvel(std::vector<Sarray> &mu, std::vector<Sarray> &lambda,
 		      std::vector<Sarray> &rho );
 void computeImageSvel(std::vector<Sarray> &mu, std::vector<Sarray> &rho );

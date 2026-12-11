@@ -38,6 +38,7 @@
 
 #include <iostream>
 #include <sstream>
+#include <iomanip>
 #include <unistd.h>
 #include <algorithm>
 #include <fcntl.h>
@@ -5576,6 +5577,21 @@ void EW::initialize_image_files( )
    for (unsigned int fIndex = 0; fIndex < mImageFiles.size(); ++fIndex)
       mImageFiles[fIndex]->associate_gridfiles( mImageFiles );
 
+   // [SW-38] imageEQL planes: same plane setup as image; grid images they need with
+   //   topography are added to mImageFiles, so they are computed just below
+   if ( !mImageEQLFiles.empty() && !m_use_EQL )
+   {
+      if ( proc_zero() )
+         cerr << "ERROR: imageEQL needs the eql command" << endl;
+      MPI_Abort( MPI_COMM_WORLD, 1 );
+   }
+   for (unsigned int fIndex = 0; fIndex < mImageEQLFiles.size(); ++fIndex)
+   {
+      mImageEQLFiles[fIndex]->computeGridPtIndex();
+      mImageEQLFiles[fIndex]->allocatePlane();
+      mImageEQLFiles[fIndex]->associate_gridfiles( mImageFiles );
+   }
+
    for (unsigned int fIndex = 0; fIndex < mImageFiles.size(); ++fIndex)
       if( mImageFiles[fIndex]->mMode == Image::GRIDX
        || mImageFiles[fIndex]->mMode == Image::GRIDY
@@ -8083,6 +8099,135 @@ void EW::setup_viscoelastic( )
 #undef a
     }
 
+}
+
+//-----------------------------------------------------------------------
+// [SW-38] NEW: |M| for one quality factor, as in setup_viscoelastic: the mechanism
+//   weights are fit to q at the same collocation frequencies, and |M| is evaluated at
+//   m_velo_omega. The unrelaxed modulus is (reference modulus)/|M|, so
+//   (reference modulus) = (unrelaxed modulus)*|M|, as in reverse_setup_viscoelastic.
+//   setup_viscoelastic itself is left unchanged.
+float_sw4 EW::veModulusFactor( float_sw4 a_q )
+{
+   int n = m_number_mechanisms;
+   if ( n <= 0 )
+      return 1.0;
+   int nc = 2*n-1;
+   vector<float_sw4> omc(nc);
+   if( n > 1 )
+   {
+      float_sw4 r = pow( m_max_omega/m_min_omega, 1.0/(n-1) );
+      for (int k=0; k<=2*n-2; k++)
+         omc[k] = m_min_omega*pow(r,0.5*k);
+   }
+   else
+      omc[0] = mOmegaVE[0];
+
+   vector<double> a_(n*nc), beta(nc), work(3*n);
+   int lwork = 3*n;
+   char trans='N';
+   int info=0, nrhs=1, lda=nc, ldb=nc;
+   for (int q=0; q<nc; q++)
+   {
+      beta[q] = 1./a_q;
+      for (int nu=0; nu<n; nu++)
+         a_[q+nu*nc] = (omc[q]*mOmegaVE[nu] + SQR(mOmegaVE[nu])/a_q)/(SQR(mOmegaVE[nu]) + SQR(omc[q]));
+   }
+   F77_FUNC(dgels,DGELS)(trans, nc, n, nrhs, a_.data(), lda, beta.data(), ldb, work.data(), lwork, info);
+   if (info != 0)
+   {
+      printf("veModulusFactor:: solving for q=%e, processor=%i, dgels returned error code = %i\n", a_q, m_myRank, info);
+      MPI_Abort(MPI_COMM_WORLD, 1);
+   }
+   float_sw4 rem = 0., imm = 0.;
+   for (int nu=0; nu<n; nu++)
+   {
+      rem += beta[nu]*SQR(mOmegaVE[nu])/(SQR(mOmegaVE[nu]) + SQR(m_velo_omega));
+      imm += beta[nu]*mOmegaVE[nu]*m_velo_omega/(SQR(mOmegaVE[nu]) + SQR(m_velo_omega));
+   }
+   rem = 1 - rem;
+   return sqrt(SQR(rem)+SQR(imm));
+}
+
+//-----------------------------------------------------------------------
+// [SW-38] NEW: write the imageEQL planes.
+//   a_emax = false: material modes, called before each solve. mMu/mLambda then hold
+//     unrelaxed moduli (with attenuation); they are converted back to the reference
+//     frequency point by point on the plane only, so the solver's arrays are not touched.
+//   a_emax = true:  mode=emax, called right after calculateEQLUpdate (mEmax is zeroed
+//     later, in isEQLConverged).
+//   File names get ".eqlNN" (iteration a_iter) or ".eqlfinal" after the given prefix.
+void EW::writeEQLImages( int a_iter, bool a_final, bool a_emax )
+{
+   if ( mImageEQLFiles.empty() )
+      return;
+   const bool ve = m_use_attenuation && m_number_mechanisms > 0 && m_twilight_forcing == NULL;
+
+   auto muRef = [&]( int g, int i, int j, int k ) -> float_sw4
+   {
+      float_sw4 mu = mMu[g](i,j,k);
+      return ve ? mu*veModulusFactor( mQs[g](i,j,k) ) : mu;
+   };
+   auto lambdaRef = [&]( int g, int i, int j, int k ) -> float_sw4
+   {
+      if ( !ve )
+         return mLambda[g](i,j,k);
+      float_sw4 mu_u = mMu[g](i,j,k);
+      return ( mLambda[g](i,j,k) + 2*mu_u )*veModulusFactor( mQp[g](i,j,k) ) - 2*muRef(g,i,j,k);
+   };
+
+   stringstream tag;
+   if ( a_final )
+      tag << "eqlfinal";
+   else
+      tag << "eql" << setw(2) << setfill('0') << a_iter;
+   string path = mPath[local_to_global_event(0)];
+
+   for ( unsigned int fIndex = 0; fIndex < mImageEQLFiles.size(); ++fIndex )
+   {
+      Image* img = mImageEQLFiles[fIndex];
+      if ( ( img->mMode == Image::EMAX ) != a_emax )
+         continue;
+      switch ( img->mMode )
+      {
+      case Image::RHO:
+         img->computeImageQuantity( mRho, 1 ); break;
+      case Image::MU:
+         img->computeImagePointwise( muRef ); break;
+      case Image::LAMBDA:
+         img->computeImagePointwise( lambdaRef ); break;
+      case Image::P:
+         img->computeImagePointwise( [&]( int g, int i, int j, int k ) -> float_sw4
+            { return sqrt( ( lambdaRef(g,i,j,k) + 2*muRef(g,i,j,k) )/mRho[g](i,j,k) ); } ); break;
+      case Image::S:
+         img->computeImagePointwise( [&]( int g, int i, int j, int k ) -> float_sw4
+            { return sqrt( muRef(g,i,j,k)/mRho[g](i,j,k) ); } ); break;
+      case Image::QP:
+      case Image::QS:
+         if ( !m_use_attenuation )
+         {
+            if ( proc_zero() && a_iter == 0 && !a_final )
+               cout << "WARNING: imageEQL mode=" << ( img->mMode == Image::QP ? "qp" : "qs" )
+                    << " needs attenuation; '" << img->mFilePrefix << "' is not written" << endl;
+            continue;
+         }
+         img->computeImageQuantity( img->mMode == Image::QP ? mQp : mQs, 1 ); break;
+      case Image::GGMAX:
+         img->computeImagePointwise( [&]( int g, int i, int j, int k ) -> float_sw4
+            { return muRef(g,i,j,k)/mMuOrig_EQL[g][0](i,j,k); } ); break;
+      case Image::VSRATIO:
+         img->computeImagePointwise( [&]( int g, int i, int j, int k ) -> float_sw4
+            { return sqrt( muRef(g,i,j,k)/mMuOrig_EQL[g][0](i,j,k) ); } ); break;
+      case Image::EMAX:
+         img->computeImageQuantity( mEmax, 1 ); break;
+      default:
+         continue;
+      }
+      string prefix = img->mFilePrefix;
+      img->mFilePrefix = prefix + "." + tag.str();
+      img->writeImagePlane_2( 0, path, 0.0 );
+      img->mFilePrefix = prefix;
+   }
 }
 
 //-----------------------------------------------------------------------
